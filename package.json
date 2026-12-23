@@ -1,0 +1,14 @@
+{
+  "name": "switchback",
+  "version": "0.1.0",
+  "description": "A personal study roadmap that runs on your own computer and works with your own Claude or ChatGPT.",
+  "type": "module",
+  "bin": { "switchback": "bin/switchback.js" },
+  "scripts": {
+    "start": "node bin/switchback.js",
+    "test": "node --test"
+  },
+  "files": ["bin", "src", "public"],
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}

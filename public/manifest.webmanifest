@@ -1,0 +1,12 @@
+{
+  "name": "Switchback",
+  "short_name": "Switchback",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#17452f",
+  "theme_color": "#17452f",
+  "icons": [
+    { "src": "icon.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

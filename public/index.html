@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Switchback</title>
+<meta name="theme-color" content="#17452f">
+<meta name="apple-mobile-web-app-title" content="Switchback">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top" hidden>
+  <a class="brand" href="#today"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 27h17a4 4 0 0 0 0-8H11a4 4 0 0 1 0-8h15"/><path class="tip" d="M26 11V4"/></svg>Switchback</a>
+  <nav aria-label="Main">
+    <a href="#today">Today</a><a href="#roadmap">Roadmap</a><a href="#applied">Applied</a><a href="#progress">Progress</a><a href="#settings">Settings</a>
+  </nav>
+</header>
+<div id="clock" hidden><b id="clock-time" role="timer"></b><span id="clock-name"></span><button id="clock-stop">Stop and log</button></div>
+<p id="notice" role="status" hidden></p>
+<main id="view"></main>
+<button id="coach-open" hidden>Ask your coach</button>
+<dialog id="coach" aria-labelledby="coach-title"></dialog>
+<dialog id="paste" aria-labelledby="paste-title"></dialog>
+<script type="module" src="app.js"></script>
+<noscript>Switchback needs JavaScript.</noscript>
+</body>
+</html>
