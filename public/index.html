@@ -4,25 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Switchback</title>
-<meta name="theme-color" content="#17452f">
+<meta name="theme-color" content="#0a0a0a">
 <meta name="apple-mobile-web-app-title" content="Switchback">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..900&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header id="top" hidden>
-  <a class="brand" href="#today"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 27h17a4 4 0 0 0 0-8H11a4 4 0 0 1 0-8h15"/><path class="tip" d="M26 11V4"/></svg>Switchback</a>
+<header id="top" class="w" hidden>
+  <h1 id="plan-name"></h1>
   <nav aria-label="Main">
-    <a href="#today">Today</a><a href="#roadmap">Roadmap</a><a href="#applied">Applied</a><a href="#progress">Progress</a><a href="#settings">Settings</a>
+    <a href="#today">Today</a><a href="#roadmap">Roadmap</a><a href="#applied">Applied</a><a href="#read">Read</a><a href="#progress">Progress</a><a href="#settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h9M18 7h3M3 17h3M12 17h9"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg></a>
   </nav>
 </header>
-<div id="clock" hidden><b id="clock-time" role="timer"></b><span id="clock-name"></span><button id="clock-stop">Stop and log</button></div>
-<p id="notice" role="status" hidden></p>
-<main id="view"></main>
-<button id="coach-open" hidden>Ask your coach</button>
-<dialog id="coach" aria-labelledby="coach-title"></dialog>
+<p id="notice" class="w" role="status" hidden></p>
+<main id="view" class="w"></main>
+<button id="open" hidden></button>
+<div id="chat" role="dialog" aria-labelledby="chat-title" hidden>
+  <div><h3 id="chat-title"></h3><button id="close">Close</button></div>
+  <div id="log" aria-live="polite"></div>
+  <form id="cf" data-form="chat"><label for="ci">Ask a question or paste your code</label><textarea id="ci" rows="3" maxlength="12000"></textarea><div class="b"><button class="pri" id="cs">Send</button><button type="button" class="quiet" data-act="clear-chat">Clear</button></div><p class="mut" id="chat-note"></p></form>
+</div>
 <dialog id="paste" aria-labelledby="paste-title"></dialog>
 <script type="module" src="app.js"></script>
 <noscript>Switchback needs JavaScript.</noscript>

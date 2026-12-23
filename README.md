@@ -2,7 +2,7 @@
 
 A personal study roadmap that runs on your own computer and works with your own Claude or ChatGPT.
 
-Answer a few questions about your goal, deadline, hours and level. You get a roadmap made for you, and one clear next step every day.
+Answer a few questions about your goal, deadline, hours and level. You get a day-by-day roadmap made for you, and one clear next step every day. It works without an AI too.
 
 ![Today, one step at a time](docs/today.png)
 
@@ -16,7 +16,9 @@ cd switchback
 npm start
 ```
 
-The app opens at `http://localhost:4321`. There is nothing else to install. To update later, run `git pull`.
+The app opens at `http://localhost:4321`. There is nothing else to install.
+
+**To update:** stop the app, run `git pull` in the same folder, and start it again. You do not install it again, and your plan and progress stay. The Read tab tells you when a new version is out.
 
 ## Connect your AI
 
@@ -25,20 +27,31 @@ The app opens at `http://localhost:4321`. There is nothing else to install. To u
 | Any Claude or ChatGPT account, free ones too | **Copy and paste.** The app writes the request, you paste it into your chat and paste the answer back. | Nothing extra |
 | A Claude plan with Claude Code or Claude Desktop, or the ChatGPT desktop app or Codex | **MCP.** Run one command from Settings, then tell your assistant "make my Switchback roadmap". | Your normal plan and its limits |
 | An API key from [Claude](https://platform.claude.com/settings/keys) or [OpenAI](https://platform.openai.com/api-keys) | **One tap.** Paste the key in Settings, and every AI button works inside the app. | Billed for what you use |
-| No AI | **Ready-made roadmaps** for coding interviews, web development, or your own list of topics. | Free |
+| No AI | **A full roadmap, built on your computer** from your answers, with lessons included. See below. | Free |
 
 There is no "Sign in with Claude" button because [Anthropic does not allow other apps to offer it](https://code.claude.com/docs/en/legal-and-compliance). The ways above use your account within the rules.
 
+## Without an AI
+
+Choose "No AI needed" after the questions. The app builds every day up to your deadline:
+
+- **Coding interviews:** videos from the public Striver A2Z playlist, LeetCode problems in a sensible order, computer science basics, system design, maths, weekly contests and interview practice.
+- **Web development:** from the first HTML page to a finished project, with exercises each day.
+- **Anything else:** your own list of topics, with practice, recall, timed tests and a "teach it back" lesson.
+
+Your answers change it. Topics you know are left out, weak ones come twice when there is time, your hours set how much fits in a day, and long plans get revision days. The Done button closes your day with a short report and what to do next.
+
 ## What it does
 
-- **Today:** ordered steps with a focus timer. On a busy day, one button cuts it to a single task.
-- **Roadmap:** phases and milestones up to your deadline. With an AI, each new week is planned from how the last one really went.
-- **Lessons:** a short lesson on a task, with questions, and feedback on your answers.
+- **Today:** numbered steps, one open at a time, with a 30-minute timer. On a busy day, one button cuts it to a single problem.
+- **Roadmap:** a trail up the mountain, milestones with a date based on your real speed, and every day of the plan. With an AI, each new week is planned from how the last one went.
+- **Applied:** your own table of where you applied, with status, follow-up dates and a spreadsheet download. You fill it in yourself.
+- **Read:** a few new articles a day, chosen for your level and the topic you are studying. Say "Too easy" or "Too hard" to move the level. It rises by itself after half of the plan. You can add your own sites by RSS link.
+- **Progress:** streak, calendar, growth, results by topic, the ideas to remember, and what you missed.
+- **Lessons:** one idea explained, then questions about your own projects.
 - **Redo list:** problems that needed a hint come back after 2, 7 and 21 days.
 - **Slipped days:** one button moves the unfinished plan forward from today.
-- **Applied:** your own table of where you applied, with status, follow-up dates and a spreadsheet download.
-- **Progress:** streak, focused hours, results by topic, and your daily notes.
-- **Coach:** gives a hint before the answer.
+- **Ask:** a side panel for questions. It gives a hint before the answer.
 - **Reminders:** a calendar file that rings on your phone on study days.
 
 ![The roadmap](docs/roadmap.png)
@@ -54,7 +67,7 @@ It works while the computer is on and Switchback is running. If the page does no
 
 ## Your data
 
-Your plan and API key are stored on your computer in `~/.switchback`, not in this folder. The key is a plain file that only your user account should be able to read. The app has no tracking and no server of its own. An AI receives only the request you send, which includes your answers and recent progress. Download a backup in Settings.
+Your plan and API key are stored on your computer in `~/.switchback`, not in this folder. The key is a plain file that only your user account should be able to read. The app has no tracking and no server of its own. It downloads its font from Google Fonts, articles from the sites listed in [src/news.js](src/news.js), and the newest version number from GitHub. Those requests carry nothing about your plan, but the sites see your internet address, as with any page you open. An AI receives only the request you send, which includes your answers and recent progress. Download a backup in Settings.
 
 ## Development
 

@@ -4,7 +4,7 @@
 // The API, copy and paste, and MCP all use the same pairs.
 import { addDays, daysBetween, isDate, studyDates } from "./dates.js";
 import { InputError, isId, list, text } from "./clean.js";
-import { KINDS, placeDays, placeMilestones, placePhases, wasTouched } from "./plan.js";
+import { KINDS, cleanLesson, placeDays, placeMilestones, placePhases, wasTouched } from "./plan.js";
 import { STATUSES, findTask } from "./ops.js";
 
 const BATCH = 7;
@@ -14,7 +14,10 @@ const DAY_SHAPE = `{"focus": "topic of the day", "key": "the one idea to remembe
 const DAY_RULES = `Rules for days:
 - Put tasks in the order they should be done. The minutes of one day must fit the hours available.
 - Each task must be small enough to finish in one sitting, and concrete. "Solve Two Sum" is good. "Practise arrays" is not.
-- Use "practice" for problems and exercises, so results can be tracked. Use "test" for contests, mocks and timed tests.
+- A normal day has this shape: one or two "learn" tasks (a lecture or chapter), one to three "practice" tasks (problems or exercises whose result is tracked), one "work" task (a lesson that teaches an idea through their own job or projects, or asks them to explain a topic), and one second block.
+- The second block is one of: "build" or "dev" (make something), "cs", "design" (system design), "maths", "story" (interview stories), "mock", "review". Choose what this goal needs and change it from day to day.
+- Use "contest" or "test" once a week. Use "apply" for job applications, and only if they are applying.
+- "key" is one idea from today's topic worth remembering for years, in one or two short sentences.
 - Give a url only when you are certain the page exists. Otherwise leave url empty and put good search words in "find".
 - Learn first, then practise the same thing the same day. End each batch with some revision.`;
 
@@ -30,7 +33,9 @@ function about(p) {
     Goal: p.goal,
     "Kind of goal": { coding: "coding interviews and problem solving", web: "web development", other: "other study" }[p.kind],
     "Topics they listed": p.topics,
-    "Where they stand": p.level,
+    "Where they stand": [{ zero: "starting from the beginning", some: "knows the basics", strong: "comfortable, wants the hard parts" }[p.stage], p.level].filter(Boolean).join(". "),
+    "Codes in": p.kind === "other" ? "" : p.code,
+    "Applying for jobs": p.jobs ? "yes" : "no",
     "Already comfortable with": p.known,
     "Struggles with": p.weak,
     "Real work or projects they can learn from": p.work,
@@ -179,10 +184,9 @@ ${jsonOnly(`{"title": "", "read": "the lesson", "points": ["3 to 5 key points"],
     save(state, { id }, reply) {
       const { task } = mustBeTask(state, id);
       const r = parseReply(reply);
-      const read = text(r.read, 20000);
-      const questions = list(r.questions, 6).map((q) => ({ q: text(q?.q, 600), a: text(q?.a, 1500), mine: "" })).filter((q) => q.q);
-      if (!read || !questions.length) throw new InputError("The lesson came back incomplete. Ask for it again.");
-      state.lessons[id] = { title: text(r.title, 200) || task.title, read, points: list(r.points, 8).map((x) => text(x, 400)).filter(Boolean), questions, mine: "", feedback: "" };
+      const lesson = cleanLesson(r, task.title);
+      if (!lesson.read || !lesson.questions.length) throw new InputError("The lesson came back incomplete. Ask for it again.");
+      state.lessons[id] = lesson;
     },
   },
 

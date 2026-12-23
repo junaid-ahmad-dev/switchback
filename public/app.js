@@ -22,7 +22,7 @@ let state = null;
 let meta = null;
 let now = todayIso();
 let shown = now;        // the day open on Today
-let openStep = null;    // null opens the next unfinished step
+let openStep = null;    // null opens the next unfinished step, "none" closes all
 let filter = "";
 let models = [];
 const drafts = new Map();   // text being typed, kept across redraws
@@ -70,10 +70,10 @@ const op = (name, args) => run(() => api("/api/op", { op: name, args }));
 /* ---------- AI: with an account, or by copy and paste ---------- */
 const isRunning = (job, id) => meta.running.some((r) => r.name === job && (r.args.id || "") === (id || ""));
 
-function aiButton(job, args, label, className = "go") {
+function aiButton(job, args, label, className = "pri") {
   if (isRunning(job, args.id)) return `<p class="wait" role="status">${esc(meta.providerName)} is working on it. You can leave this page.</p>`;
   const data = `data-job="${job}" data-args="${esc(JSON.stringify(args))}"`;
-  return `<span class="row"><button class="${className}" ${data} data-act="ai">${esc(label)}</button>${meta.provider ? `<button class="plain" ${data} data-act="paste">Copy and paste instead</button>` : ""}</span>`;
+  return `<span class="b"><button class="${className}" ${data} data-act="ai">${esc(label)}</button>${meta.provider ? `<button class="quiet" ${data} data-act="paste">Copy and paste instead</button>` : ""}</span>`;
 }
 
 async function startAi(job, args) {
@@ -101,10 +101,10 @@ async function openPaste(job, args) {
   let prompt;
   try { ({ prompt } = await api("/api/brief", { job, args })); } catch (error) { say(error.message); return false; }
   $("paste").innerHTML = `<div class="stack">
-    <div class="row wide"><h2 id="paste-title">Use any chat, free plans too</h2><button data-act="close-paste">Close</button></div>
-    <div><p class="label">1. Copy this request</p><textarea id="paste-prompt" rows="5" readonly>${esc(prompt)}</textarea><p style="margin-top:10px"><button class="go" data-act="copy">Copy</button></p></div>
-    <div><p class="label">2. Paste it into your chat</p><p class="row"><a class="button" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude</a><a class="button" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a></p></div>
-    <div><label for="paste-reply">3. Paste the whole answer here</label><textarea id="paste-reply" rows="5"></textarea><p class="error" id="paste-error" role="alert"></p><p style="margin-top:10px"><button class="go" data-act="save-paste" data-job="${job}" data-args="${esc(JSON.stringify(args))}">Save the answer</button></p></div>
+    <div class="b wide"><h2 id="paste-title">Use any chat, free plans too</h2><button data-act="close-paste">Close</button></div>
+    <div><p class="label">1. Copy this request</p><textarea id="paste-prompt" rows="5" readonly>${esc(prompt)}</textarea><p style="margin-top:10px"><button class="pri" data-act="copy">Copy</button></p></div>
+    <div><p class="label">2. Paste it into your chat</p><p class="b"><a class="button" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude</a><a class="button" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a></p></div>
+    <div><label for="paste-reply">3. Paste the whole answer here</label><textarea id="paste-reply" rows="5"></textarea><p class="error" id="paste-error" role="alert"></p><p style="margin-top:10px"><button class="pri" data-act="save-paste" data-job="${job}" data-args="${esc(JSON.stringify(args))}">Save the answer</button></p></div>
   </div>`;
   $("paste").showModal();
   return new Promise((resolve) => { pasteDone = resolve; });
@@ -121,45 +121,47 @@ async function copyText(field, button) {
 }
 
 /* ---------- plan helpers ---------- */
-const DONE_WORDS = { done: "Done", self: "Solved alone", hint: "Used a hint", stuck: "Stuck" };
-const KIND_WORDS = { learn: "Learn", practice: "Practice", build: "Build", review: "Review", test: "Test", apply: "Apply" };
+const KIND = { learn: "Lecture", practice: "Practice", work: "Your own work", build: "Development", dev: "Development", cs: "CS basics", design: "System design", maths: "Maths", story: "Interview stories", mock: "Mock interview", contest: "Contest", test: "Test", review: "Review", apply: "Applications" };
+const WEIGHT = { self: 1, hint: 0.6, stuck: 0.2, done: 1 };
 const logOf = (d) => state.log[d] || {};
 const marked = (d, id) => logOf(d).t?.[id] || "";
+const redone = (d, id) => logOf(d).r?.[id] || "";
 const active = (d) => Object.keys(logOf(d).t || {}).length > 0 || Object.keys(logOf(d).r || {}).length > 0 || Boolean(logOf(d).closed);
 const planned = () => Object.keys(state.plan?.days || {}).sort();
 const everyTask = () => planned().flatMap((date) => state.plan.days[date].tasks.map((task) => ({ date, task })));
-const isStudyDay = (d) => !state.profile.daysOff.includes(dateOf(d).getDay());
+const isStudyDay = (d) => !state.profile.daysOff.includes(dateOf(d).getDay()) || Boolean(state.plan?.days[d]);
+const daysApart = (a, b) => Math.round((dateOf(b) - dateOf(a)) / 864e5);
+const clamp = (d) => (d < state.profile.start ? state.profile.start : d > state.profile.deadline ? state.profile.deadline : d);
+const long = (iso) => nice(iso, { day: "numeric", month: "long" });
 
-/** Past tasks that needed help and are due again, oldest first. */
-const dueRedo = (d) => Object.entries(state.reviews)
-  .filter(([, r]) => r.due <= d)
-  .sort((a, b) => a[1].due.localeCompare(b[1].due))
-  .map(([id]) => everyTask().find((x) => x.task.id === id)?.task)
-  .filter(Boolean).slice(0, 3);
+/** Every problem with its newest result, so solving it later clears an old "stuck". */
+function problems() {
+  const all = new Map();
+  for (const { date, task } of everyTask()) if (task.kind === "practice") all.set(task.id, { task, date, status: marked(date, task.id) });
+  for (const d of Object.keys(state.log).sort()) for (const [id, s] of Object.entries(state.log[d].r || {})) if (all.has(id)) all.get(id).status = s;
+  return all;
+}
 
+/** Missing one day is fine, so a streak ends only after two missed study days in a row. */
 function streak() {
   let n = 0;
+  let missed = 0;
   for (let d = active(now) ? now : addDays(now, -1); d >= state.profile.start; d = addDays(d, -1)) {
-    if (active(d)) n++;
-    else if (isStudyDay(d)) break;
+    if (active(d)) { n++; missed = 0; } else if (isStudyDay(d) && ++missed > 1) break;
   }
   return n;
 }
 
-function ground() {
-  const { start, deadline } = state.profile;
-  let total = 0; let due = 0; let walked = 0;
-  for (let d = start; d <= deadline; d = addDays(d, 1)) {
-    const tasks = state.plan.days[d]?.tasks || [];
-    if (isStudyDay(d)) { total++; if (d < now) due++; }
-    if (tasks.length && tasks.filter((t) => marked(d, t.id)).length >= tasks.length / 2) walked++;
-  }
-  return { total, walked: Math.min(1, walked / total), due: due / total, days: walked };
+function planName() {
+  const days = daysApart(state.profile.start, state.profile.deadline) + 1;
+  const words = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
+  const [n, unit] = days < 12 ? [days, "day"] : days < 25 ? [Math.round(days / 7), "week"] : [Math.round(days / 30.4), "month"];
+  return `${words[n] || n}-${unit} plan`;
 }
 
 function prose(source) {
   return String(source || "").split(/```[\w+#-]*\n?/).map((part, i) => {
-    if (i % 2) return `<pre><code>${esc(part.replace(/\n$/, ""))}</code></pre>`;
+    if (i % 2) return `<pre>${esc(part.replace(/\n$/, ""))}</pre>`;
     return part.split(/\n\s*\n/).map((block) => {
       const b = block.trim();
       if (!b) return "";
@@ -174,163 +176,238 @@ function prose(source) {
 
 const typed = (key, saved) => esc(drafts.has(key) ? drafts.get(key) : saved ?? "");
 const fold = (key, title, body) => `<details data-fold="${esc(key)}" ${opened.has(key) ? "open" : ""}><summary>${esc(title)}</summary>${body}</details>`;
+const aiName = () => meta.providerName || "AI";
 
 /* ---------- Today ---------- */
-function markButtons(task, date, action = "mark") {
-  const current = action === "mark" ? marked(date, task.id) : logOf(date).r?.[task.id] || "";
-  const choices = task.kind === "practice" ? ["self", "hint", "stuck"] : ["done"];
-  return choices.map((s) => `<button data-act="${action}" data-id="${task.id}" data-status="${current === s ? "" : s}" aria-pressed="${current === s}">${s === "done" ? "Mark done" : DONE_WORDS[s]}</button>`).join("");
+const search = (site, words) => (site === "video" ? "https://www.youtube.com/results?search_query=" : "https://www.google.com/search?q=") + encodeURIComponent(words);
+const outside = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(label)}</a>`;
+const explain = (what) => `<button class="quiet" data-act="ask" data-text="${esc(what)}">Explain</button>`;
+
+/** One task. from is the day an older problem was planned for. */
+function taskRow(task, date, from = "") {
+  const status = from ? redone(date, task.id) : marked(date, task.id);
+  const mark = (value, label) => `<button data-act="${from ? "redo" : "mark"}" data-id="${task.id}" data-status="${status === value && !from ? "" : value}" aria-pressed="${status === value}">${label}</button>`;
+  const label = from ? `From ${long(from)}` : task.own ? "Your task" : task.kind === "practice" ? (task.topic === "Mixed" && !status ? "Work out the topic yourself" : task.topic) : KIND[task.kind];
+  return `<div class="t"><small>${esc(label)}</small><p class="n">${task.url ? outside(task.url, task.title) : esc(task.title)}</p>${!task.url && task.find ? `<p class="links">${outside(search("video", task.find), "Find a video")} or ${outside(search("page", task.find), "an article")}</p>` : ""}
+    <div class="b">${task.kind === "practice" ? mark("self", "Solved alone") + mark("hint", "Used a hint") + mark("stuck", "Stuck") + `<button data-act="timer" data-name="${esc(task.title)}">30 min timer</button>` : mark("done", status ? "Done ✓" : "Mark done")}${task.own ? `<button class="quiet" data-act="remove-task" data-id="${task.id}">Remove</button>` : ""}${["contest", "test", "apply", "review"].includes(task.kind) || task.own ? "" : explain(task.title)}</div></div>`;
 }
 
-function taskLinks(task) {
-  if (task.url) return `<a class="button" href="${esc(task.url)}" target="_blank" rel="noopener">Open</a>`;
-  if (!task.find) return "";
-  const q = encodeURIComponent(task.find);
-  return `<a class="button" href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener">Find a video</a><a class="button" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener">Find an article</a>`;
+function lectureRow(task, date) {
+  const seen = marked(date, task.id);
+  return `<div class="l">${outside(task.url || search("video", task.find || task.title), task.title).replace("</a>", `<small>${esc(task.url ? task.why : task.why || "Choose one good video or chapter")}</small></a>`)}<button data-act="mark" data-id="${task.id}" data-status="${seen ? "" : "done"}" aria-pressed="${Boolean(seen)}">${seen ? (task.url ? "Watched ✓" : "Done ✓") : task.url ? "Mark watched" : "Mark done"}</button></div>`;
 }
 
-function lessonPart(task) {
+function feedbackBox(title, body) {
+  const score = /^\D{0,30}?(\d+(?:\.\d+)?)\s*(?:\/|out of)\s*10\b[.\s]*/i.exec(body);
+  return `<div class="fb"><small>${esc(title)}</small>${score ? `<div class="num">${score[1]} / 10</div>` : ""}${prose(score ? body.slice(score[0].length) : body)}</div>`;
+}
+
+function lessonPart(task, date) {
   const lesson = state.lessons[task.id];
-  if (!lesson) return ["learn", "build", "review"].includes(task.kind) ? aiButton("lesson", { id: task.id }, "Write me a lesson on this", "") : "";
+  const seen = marked(date, task.id);
+  const done = `<button data-act="mark" data-id="${task.id}" data-status="${seen ? "" : "done"}" aria-pressed="${Boolean(seen)}">${seen ? "Done ✓" : "Mark done"}</button>`;
+  if (!lesson) return `<div class="t"><small>${esc(task.topic || KIND.work)}</small><p class="n">${esc(task.title)}</p>${task.why ? `<p>${esc(task.why)}</p>` : ""}<div>${aiButton("lesson", { id: task.id }, "Write this lesson for me")}</div><div class="b">${done}${explain(task.title)}</div></div>`;
   const key = `lesson.${task.id}`;
-  return fold(key, `Lesson: ${lesson.title}`, `<div class="lesson stack">
-    <div class="prose">${prose(lesson.read)}</div>
-    <div><label for="${key}.n">Your notes, in your own words</label><textarea id="${key}.n" data-draft="${key}.n" data-lesson="${task.id}" rows="4">${typed(`${key}.n`, lesson.mine)}</textarea></div>
-    ${lesson.points.length ? fold(`${key}.p`, "Compare with the key points", `<ul>${lesson.points.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`) : ""}
-    ${lesson.questions.map((q, i) => `<div><label for="${key}.${i}">${i + 1}. ${esc(q.q)}</label><textarea id="${key}.${i}" data-draft="${key}.${i}" data-lesson="${task.id}" rows="3">${typed(`${key}.${i}`, q.mine)}</textarea>${fold(`${key}.${i}.a`, "Show a model answer", `<p>${esc(q.a)}</p>`)}</div>`).join("")}
-    <div>${aiButton("check", { id: task.id }, "Check my answers")}</div>
-    ${lesson.feedback ? `<div class="reply prose">${prose(lesson.feedback)}</div>` : ""}
-  </div>`);
+  const box = (k, label, saved, rows, title, body) => {
+    const text = typed(`${key}.${k}`, saved);
+    return `<div class="q"><label for="${key}.${k}">${label}</label><textarea id="${key}.${k}" data-draft="${key}.${k}" data-lesson="${task.id}" rows="${rows}">${text}</textarea>${body ? `<div data-after ${text.trim() ? "" : "hidden"}>${fold(`${key}.${k}.a`, title, body)}</div>` : ""}</div>`;
+  };
+  return `<div class="read"><h3 style="margin-top:4px">${esc(lesson.title)}</h3>${prose(lesson.read)}</div>
+    ${box("n", "Your notes, in your own words", lesson.mine, 5, "Compare with the key points", lesson.points.length ? `<ul>${lesson.points.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")}
+    ${lesson.questions.map((q, i) => box(i, `${i + 1}. ${esc(q.q)}`, q.mine, 3, "Show a model answer", q.a ? `<p>${esc(q.a)}</p>` : "")).join("")}
+    <div class="b nx">${aiButton("check", { id: task.id }, "Check my answers")}${done}${explain(lesson.title)}</div>
+    ${lesson.feedback ? feedbackBox("Quick check", lesson.feedback) : ""}`;
 }
 
-function taskBody(task, date) {
-  return `${task.why ? `<p>${esc(task.why)}</p>` : ""}
-    <div class="row">${taskLinks(task)}<button data-act="timer" data-min="${task.min}" data-name="${esc(task.title)}">Start ${task.min} min</button></div>
-    ${lessonPart(task)}
-    <div class="row">${markButtons(task, date)}${task.own ? `<button class="plain" data-act="remove-task" data-id="${task.id}">Remove</button>` : ""}</div>`;
+const FIVE_MOVES = `<ol><li>Read the constraints. n up to 20 suggests backtracking, 10<sup>5</sup> suggests O(n log n).</li><li>Think of the brute force. Which work repeats?</li><li>Do 3 small examples by hand.</li><li>Flip it: binary search on the answer? Start from the end?</li><li>Would sorting make it easier?</li></ol>`;
+
+/** The steps of a day, always in the same order. ok means there is nothing left to do in it. */
+function path(date) {
+  const day = state.plan.days[date];
+  const tasks = day?.tasks || [];
+  const busy = Boolean(logOf(date).busy);
+  const pick = (...kinds) => tasks.filter((t) => kinds.includes(t.kind) && !t.own);
+  const all = (list) => list.length > 0 && list.every((t) => marked(date, t.id));
+  const rows = (list) => list.map((t) => taskRow(t, date)).join("");
+  const steps = [];
+  const contest = pick("contest", "test");
+  const learn = pick("learn");
+  const practice = pick("practice");
+  const work = pick("work");
+  const second = tasks.filter((t) => t.own || !["contest", "test", "learn", "practice", "work", "apply"].includes(t.kind));
+  const apply = pick("apply");
+
+  if (busy) {
+    const one = (practice.length ? practice : tasks).slice(0, 1);
+    if (one.length) steps.push({ id: "dsa", title: practice.length ? "Solve 1 problem" : "Do one thing", note: one[0].title, ok: all(one), body: () => rows(one) });
+  } else {
+    if (contest.length) steps.push({ id: "con", title: contest[0].kind === "contest" ? "Give the contest" : "Take the test", note: `${contest[0].min} minutes`, ok: all(contest), body: () => rows(contest) });
+    const videos = learn.length > 0 && learn.every((t) => /youtube\.com|youtu\.be/.test(t.url));
+    if (learn.length) steps.push({ id: "lec", title: videos ? `Watch ${plural(learn.length, "lecture")}` : "Learn it first", note: learn.map((t) => t.title).join(", "), ok: all(learn), body: () => `${learn.map((t) => lectureRow(t, date)).join("")}<p class="mut" style="margin-top:12px">${videos ? "Pause before each solution and try it first. " : ""}Skip parts you already know.</p>` });
+    else if (practice.length && state.profile.kind === "coding") steps.push({ id: "lec", title: "No lecture today", note: day.focus === "Revision" || day.focus === "Mixed" ? "Revision only. Go to the next step" : `Nothing new to watch on ${day.focus.toLowerCase()}. Go straight to the problems`, ok: true, skip: true, body: () => "" });
+
+    const known = problems();
+    const again = Object.keys(logOf(date).r || {}).map((id) => known.get(id)).filter(Boolean);
+    const due = date !== now ? [] : Object.entries(state.reviews).filter(([, r]) => r.due <= date).sort((a, b) => a[1].due.localeCompare(b[1].due)).map(([id]) => known.get(id)).filter((p) => p && p.date !== date && !again.includes(p)).slice(0, 3);
+    const open = practice.length || date !== now ? [] : [...known.values()].filter((p) => p.date < date && p.status !== "self" && !again.includes(p) && !due.includes(p)).slice(0, Math.max(0, 4 - again.length - due.length));
+    const older = [...again, ...due, ...open];
+    const olderOk = older.every((p) => redone(date, p.task.id));
+    const olderRows = () => older.map((p) => taskRow(p.task, date, p.date)).join("");
+    if (practice.length) steps.push({ id: "dsa", title: `${state.profile.kind === "coding" ? "Solve" : "Practise:"} ${plural(practice.length, state.profile.kind === "coding" ? "problem" : "exercise")}${older.length ? `, redo ${older.length}` : ""}`, note: practice.map((t) => t.title).join(", "), ok: all(practice) && olderOk, body: () => rows(practice) + olderRows() + (state.profile.kind === "coding" ? fold("moves", "Stuck on a new problem? Try these 5 moves", FIVE_MOVES) : "") });
+    else if (contest.length || older.length) steps.push({ id: "dsa", title: older.length ? "Redo what beat you" : "Nothing to redo", note: older.map((p) => p.task.title).join(", ") || "Every problem so far is solved", ok: olderOk, body: olderRows });
+
+    if (work.length) steps.push({ id: "ori", title: state.profile.kind === "other" ? "Explain what you learned" : "Learn from your own work", note: work.map((t) => state.lessons[t.id]?.title || t.title).join(", "), ok: all(work), body: () => work.map((t) => lessonPart(t, date)).join("") });
+    steps.push({ id: "two", title: second.length ? (second[0].own ? "Your own tasks" : KIND[second[0].kind]) : "One more block", note: second.length ? second[0].title : "Nothing planned. Add your own if you want", ok: second.length ? all(second) : true, skip: !second.length, body: () => `${rows(second)}<form class="add nx" data-form="add-task"><div><label for="new-task">Add your own task</label><input id="new-task" data-draft="new-task" value="${typed("new-task", "")}" maxlength="200"></div><button>Add</button></form>` });
+    if (apply.length) steps.push({ id: "app", title: "Apply", note: apply[0].title, ok: all(apply), body: () => `${rows(apply)}<p class="nx"><a href="#applied">Write it down in your table</a></p>` });
+  }
+  const finished = steps.filter((s) => s.ok).length;
+  const log = logOf(date);
+  steps.push({ id: "end", title: "Close the day", note: log.closed ? "Closed" : "One line, then Done", ok: Boolean(log.closed), body: () => `<label for="note">What did you miss today? One line is enough</label><textarea id="note" data-draft="note.${date}" rows="2" maxlength="2000">${typed(`note.${date}`, log.note)}</textarea><p class="mut" id="ns"></p>
+    <p style="margin:18px 0 12px">${finished} of ${steps.length - 1} steps finished${log.min ? `, ${log.min} focused minutes` : ""}.</p>
+    ${isRunning("review") ? `<p class="wait" role="status">${esc(aiName())} is reading your day. You can leave this page.</p>` : `<button id="done" data-act="done">${log.closed ? "Done again" : "Done"}</button><p class="mut" style="margin-top:12px">${meta.provider ? `Sends ${esc(aiName())} your ticks and your note, and brings back a review.` : "Saves your day and shows what to do next."}${meta.provider ? "" : ` <button class="quiet" data-act="paste" data-job="review" data-args="${esc(JSON.stringify({ date }))}">Get a review from Claude or ChatGPT</button>`}</p>`}
+    ${log.review ? `<div class="fb"><small>${meta.providerName ? `${esc(meta.providerName)}'s review` : "Your review"}</small>${prose(log.review)}</div>` : log.summary ? `<div class="fb"><small>Your day</small>${prose(log.summary)}</div>` : ""}` });
+  return steps;
 }
 
 function drawToday() {
+  shown = clamp(shown);
+  const { start, deadline } = state.profile;
   const day = state.plan.days[shown];
-  const log = logOf(shown);
-  const redone = Object.keys(log.r || {}).map((id) => everyTask().find((x) => x.task.id === id)?.task).filter(Boolean);
-  const redo = [...redone, ...(shown === now ? dueRedo(now).filter((t) => !redone.includes(t)) : [])];
-  const tasks = log.busy ? (day?.tasks || []).slice(0, 1) : day?.tasks || [];
-
-  const steps = tasks.map((t) => ({ id: t.id, title: t.title, note: `${KIND_WORDS[t.kind]}, ${t.min} min`, done: marked(shown, t.id), body: () => taskBody(t, shown) }));
-  if (redo.length && !log.busy) {
-    steps.push({ id: "redo", title: "Redo what needed help", note: `${plural(redo.length, "problem")} from earlier days`, done: redo.every((t) => log.r?.[t.id]) ? "done" : "", body: () => `<p>Start from a blank page. If you solve one alone, it comes back later and then leaves the list.</p>${redo.map((t) => `<div class="redo"><b>${esc(t.title)}</b><div class="row">${taskLinks(t)}${markButtons(t, shown, "redo")}</div></div>`).join("")}` });
-  }
-  if (tasks.length || active(shown)) {
-    steps.push({ id: "end", title: "Close the day", note: log.closed ? "Closed" : "One line is enough", done: log.closed ? "done" : "", body: () => `
-      <div><label for="note">What did you miss or learn today?</label><textarea id="note" data-draft="note.${shown}" rows="3">${typed(`note.${shown}`, log.note)}</textarea></div>
-      <div class="row">${log.closed ? "" : `<button data-act="close-day">Close the day</button>`}${aiButton("review", { date: shown }, log.review ? "Review it again" : "Close and get a review", log.review ? "" : "go")}</div>
-      ${log.review ? `<div class="reply prose">${prose(log.review)}</div>` : ""}` });
-  }
-  const next = steps.find((s) => !s.done);
-  const open = openStep ?? next?.id;
-
-  const slipped = planned().filter((d) => d < now && !active(d)).length;
+  const steps = path(shown);
+  const first = steps.find((s) => !s.ok) || steps.at(-1);
+  const open = openStep === "none" ? "" : steps.some((s) => s.id === openStep) ? openStep : first.id;
   const last = planned().at(-1);
-  const callouts = shown !== now ? "" : `${slipped ? `<div class="callout"><p>${plural(slipped, "planned day")} went by untouched. That happens. Move the plan forward and continue from today.</p><button data-act="shift">Move my plan forward</button></div>` : ""}
-    ${!slipped && (!last || last <= addDays(now, 1)) && (last || now) < state.profile.deadline ? `<div class="callout"><p>Your planned days run out ${last > now ? "tomorrow" : last === now ? "tonight" : "here"}. The next ones are built from your real results.</p>${aiButton("week", {}, "Plan the next days")}</div>` : ""}`;
+  const slipped = planned().filter((d) => d < now && !active(d)).length;
+  const callout = shown !== now ? "" : slipped > 1
+    ? `<div class="note"><p>${plural(slipped, "planned day")} went by untouched. That happens. Move the plan forward and continue from today.</p><button data-act="shift">Move my plan forward</button></div>`
+    : (!last || last <= addDays(now, 1)) && (last || now) < deadline ? `<div class="note"><p>Your planned days run out ${last > now ? "tomorrow" : last === now ? "tonight" : "here"}. The next ones are built from your real results.</p>${aiButton("week", {}, "Plan the next days")}</div>` : "";
 
-  view.innerHTML = `
-    <div class="days"><button data-act="day" data-to="${addDays(shown, -1)}" aria-label="Previous day">←</button><button data-act="day" data-to="${now}" ${shown === now ? "disabled" : ""}>Today</button><button data-act="day" data-to="${addDays(shown, 1)}" aria-label="Next day">→</button>${day ? `<button class="busy" data-act="busy" aria-pressed="${Boolean(log.busy)}">Busy day</button>` : ""}</div>
-    <h1>${esc(day ? day.focus : shown > now ? "Not planned yet" : "Nothing planned")}</h1>
-    <p class="mute" style="margin-top:8px">${nice(shown, { weekday: "long", day: "numeric", month: "long" })}${log.min ? `, ${log.min} focused minutes` : ""}</p>
-    <p class="lead">${esc(log.busy ? "One task today. Then you are done." : day ? day.key : isStudyDay(shown) ? "Add a task of your own, or plan the next days." : "This is your day off. Rest is part of the plan.")}</p>
-    ${callouts}
-    <ol class="steps">${steps.map((s) => `<li class="step ${s.done ? "done" : ""} ${s === next ? "now" : ""} ${s.id === open ? "open" : ""}"><button data-act="step" data-id="${s.id}" aria-expanded="${s.id === open}"><b>${esc(s.title)}</b><small>${esc(s.note)}${s.done && s.id !== "end" ? `. ${DONE_WORDS[s.done]}` : ""}</small></button>${s.id === open ? `<div class="body">${s.body()}</div>` : ""}</li>`).join("")}</ol>
-    <form class="row" data-form="add-task" style="margin-top:20px"><input id="new-task" aria-label="Add your own task" placeholder="Add your own task" data-draft="new-task" value="${typed("new-task", "")}" maxlength="200" required style="flex:1 1 220px;width:auto"><button>Add</button></form>`;
+  view.innerHTML = `<div class="dn"><button data-act="day" data-to="${addDays(shown, -1)}" aria-label="Previous day" ${shown <= start ? "disabled" : ""}>←</button><button data-act="day" data-to="${now}">Today</button><button data-act="day" data-to="${addDays(shown, 1)}" aria-label="Next day" ${shown >= deadline ? "disabled" : ""}>→</button>${day ? `<button id="min" data-act="busy" aria-pressed="${Boolean(logOf(shown).busy)}">Busy day</button>` : ""}</div>
+    <h2>${shown === now ? "Today" : nice(shown, { weekday: "long" })}, ${long(shown)}</h2>
+    <p class="lead">${esc(logOf(shown).busy ? "Busy day. One problem, then you are done." : day ? day.key : isStudyDay(shown) ? "Nothing is planned here yet." : "This is your day off. Rest is part of the plan.")}</p>
+    ${callout}
+    <div id="clock" hidden><span class="num" id="ct" role="timer"></span><span id="cl"></span><button data-act="stop-timer">Stop</button></div>
+    <div id="steps">${steps.map((s, i) => { const on = s.id === open; const next = steps[i + 1]; return `<article class="step ${on ? "on" : ""} ${s.ok ? "ok" : ""}" id="p-${s.id}"><button class="sh" data-act="step" data-id="${s.id}" aria-expanded="${on}"><span class="num">${s.ok && !on ? "✓" : i + 1}</span><span><b>${esc(s.title)}</b><small>${esc(s.note)}</small></span><i>${s.skip ? "Skip" : s.ok ? "Done" : on ? "Now" : ""}</i></button>${on ? `<div class="sb">${s.body()}${next ? `<div class="nx"><button class="${s.ok ? "pri" : "quiet"}" data-act="go-step" data-id="${next.id}">${s.ok ? "Next step" : "Skip for now"}</button></div>` : ""}</div>` : ""}</article>`; }).join("")}</div>`;
+  showClock();
 }
 
 /* ---------- Roadmap ---------- */
-function trail(g) {
-  const { phases, milestones } = state.plan;
-  const { start, deadline } = state.profile;
-  const rise = 74;
-  const height = phases.length * rise + 60;
-  let d = "";
-  phases.forEach((_, i) => {
-    const y = height - 40 - i * rise;
-    const [a, b] = i % 2 ? [700, 100] : [100, 700];
-    d += i ? ` A${rise / 2} ${rise / 2} 0 0 ${i % 2 ? 0 : 1} ${a} ${y} L${b} ${y}` : `M${a} ${y} L${b} ${y}`;
-  });
-  const span = Math.max(1, (dateOf(deadline) - dateOf(start)) / 864e5);
-  const at = (date) => Math.min(1, Math.max(0, (dateOf(date) - dateOf(start)) / 864e5 / span));
-  return `<figure class="trail"><svg viewBox="0 0 800 ${height}" role="img" aria-label="You have covered ${Math.round(g.walked * 100)} percent of the trail">
-    <path id="trail-path" class="path" d="${d}"/><path class="walked" id="trail-walked" d="${d}"/>
-    ${milestones.map((m) => `<rect class="post" data-at="${at(m.date)}" width="9" height="24" rx="2"><title>${esc(m.title)}</title></rect>`).join("")}
-    ${phases.map((_, i) => `<text x="${i % 2 ? 750 : 50}" y="${height - 31 - i * rise}" text-anchor="middle">${i + 1}</text>`).join("")}
-    <circle class="me" data-at="${g.walked}" r="12"/></svg></figure>`;
-}
+const TRAIL = "M205 288Q300 270 380 276T500 252T440 214T540 178T478 140T524 92L520 50";
+const MOUNTAIN = `<svg viewBox="0 0 820 300" aria-hidden="true"><circle cx="655" cy="70" r="30" fill="#f4f4f1"/><path fill="#262624" d="M0 230L120 170L190 200L330 95L420 165L500 140L640 215L820 150V300H0z"/><path fill="#3a3a37" d="M150 300L330 170L400 185L520 48L580 112L620 100L780 300z"/><path fill="#555550" d="M520 48L580 112L620 100L780 300H560Q590 170 520 48z"/><path fill="#f4f4f1" d="M520 48L492 80L508 76L520 88L534 78L549 82L551 81z"/>
+<path id="trail" d="${TRAIL}" fill="none" stroke="#a2a29e" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 9"/><path id="walk" d="${TRAIL}" pathLength="100" fill="none" stroke="#ff5338" stroke-width="5" stroke-linecap="round" stroke-dasharray="0 100"/><path stroke="#f4f4f1" stroke-width="3" d="M520 50V18"/><path fill="#ff5338" d="M521 18l26 8-26 9z"/><g id="dots"></g><circle id="me" r="8" fill="#0a0a0a" stroke="#ff5338" stroke-width="5"/></svg>`;
 
-function placeOnTrail(g) {
-  const path = $("trail-path");
-  const length = path.getTotalLength();
-  const walked = $("trail-walked");
-  walked.style.strokeDasharray = `${g.walked * length} ${length}`;
-  walked.style.opacity = g.walked ? 1 : 0;
-  for (const mark of view.querySelectorAll("[data-at]")) {
-    const p = path.getPointAtLength(mark.dataset.at * length);
-    if (mark.tagName === "circle") { mark.setAttribute("cx", p.x); mark.setAttribute("cy", p.y); }
-    else { mark.setAttribute("x", p.x - 4.5); mark.setAttribute("y", p.y - 12); }
+/** Solved alone counts in full, with a hint 0.6, stuck 0.2. Longer blocks weigh more than a lecture. */
+function growth() {
+  const first = { coding: "DSA", web: "Lessons and exercises", other: "Study and practice" }[state.profile.kind];
+  const groups = { dsa: [first, 0, 0, 0], work: [state.profile.kind === "other" ? "Explaining" : "Own work and development", 0, 0, 0], cs: ["CS and system design", 0, 0, 0], maths: ["Maths", 0, 0, 0], iv: [state.profile.kind === "other" ? "Tests and review" : "Contests and interviews", 0, 0, 0] };
+  const group = { learn: "dsa", practice: "dsa", work: "work", build: "work", dev: "work", cs: "cs", design: "cs", maths: "maths" };
+  const weight = { learn: 0.5, practice: 1, contest: 1, work: 1 };
+  const known = problems();
+  for (const { date, task } of everyTask()) {
+    if (task.own || task.kind === "apply") continue;
+    const g = groups[group[task.kind] || "iv"];
+    const w = weight[task.kind] || 2;
+    g[1] += w * (WEIGHT[task.kind === "practice" ? known.get(task.id).status : marked(date, task.id)] || 0);
+    g[2] += w;
+    if (date <= now) g[3] += w;
   }
+  const list = Object.values(groups).filter((g) => g[2]);
+  const sum = (i) => list.reduce((n, g) => n + g[i], 0);
+  // An AI plans a week at a time, so the days it has not written yet still count towards the climb.
+  const days = planned();
+  let later = 0;
+  for (let d = addDays(days.at(-1) || now, 1); d <= state.profile.deadline; d = addDays(d, 1)) if (isStudyDay(d)) later++;
+  const total = sum(2) * (days.length ? (days.length + later) / days.length : 1) || 1;
+  return { list, got: (sum(1) / total) * 100, due: (sum(3) / total) * 100, whole: !later };
 }
 
 function drawRoadmap() {
-  const g = ground();
-  const behind = Math.round((g.due - g.walked) * g.total);
-  view.innerHTML = `
-    <h1>${esc(state.plan.title)}</h1>
-    <p class="lead">${esc(state.plan.summary)}</p>
-    ${trail(g)}
-    <p class="lead" style="margin-top:0">${g.days} of ${plural(g.total, "study day")} covered. ${behind > 1 ? `You are ${behind} days behind the plan.` : behind < -1 ? `You are ${-behind} days ahead.` : "You are on pace."}</p>
-    <section><h2>Phases</h2>${state.plan.phases.map((p, i) => `<div class="phase ${p.from <= now && now <= p.to ? "here" : ""}"><b>${i + 1}</b><div><h3>${esc(p.title)}</h3><p class="mute">${nice(p.from)} to ${nice(p.to)}</p>${p.why ? `<p style="margin-top:6px">${esc(p.why)}</p>` : ""}<p class="mute" style="margin-top:6px">${esc(p.topics.join(", "))}</p></div></div>`).join("")}</section>
-    <section><h2>Milestones</h2>${state.plan.milestones.map((m) => `<div class="line"><b>${nice(m.date)}</b><div><b>${esc(m.title)}</b><p class="mute">${esc(m.why)}</p></div></div>`).join("")}</section>
-    <section><h2>Planned days</h2>${planned().map((d) => { const day = state.plan.days[d]; const done = day.tasks.filter((t) => marked(d, t.id)).length; return `<button class="line" data-act="day" data-to="${d}"><b>${nice(d, { weekday: "short", day: "numeric", month: "short" })}</b><span><b>${esc(day.focus)}</b><br><small>${esc(day.tasks.map((t) => t.title).join(". "))}${done ? `. ${done} of ${day.tasks.length} done` : ""}</small></span></button>`; }).join("")}
-    ${planned().at(-1) < state.profile.deadline ? `<div class="callout"><p>Later days are planned a week at a time, from your real results.</p>${aiButton("week", {}, "Plan the next days", "")}</div>` : ""}</section>`;
-  placeOnTrail(g);
+  const g = growth();
+  const pct = (x) => (x < 10 ? x.toFixed(1).replace(/\.0$/, "") : Math.round(x));
+  const { start, deadline } = state.profile;
+  const known = [...problems().values()];
+  const solved = known.filter((p) => p.status === "self" || p.status === "hint").length;
+  let elapsed = 0;
+  for (let d = start; d <= now && d <= deadline; d = addDays(d, 1)) if (d < now || active(d)) elapsed++;
+  elapsed = Math.max(1, elapsed);
+  const pace = solved / elapsed;
+  const lastPlanned = planned().at(-1);
+  const forecast = (m) => {
+    if (!known.length) return "";
+    const need = known.filter((p) => p.date < m.date).length - solved;
+    if (!g.whole && m.date > addDays(lastPlanned, 1)) return "The days before this are planned week by week, from your real results.";
+    if (need <= 0) return m.date <= now || solved ? "You are ready for this now." : "";
+    if (elapsed < 3) return `${plural(need, "more problem")} to go.`;
+    if (!pace) return `${plural(need, "problem")} to go, and none solved yet.`;
+    const at = addDays(now, Math.ceil(need / pace));
+    const late = daysApart(m.date, at);
+    return `At your pace: ${long(at)}${late > 1 ? `, ${late} days late` : late < -1 ? `, ${-late} days early` : ", on time"}`;
+  };
+  const dayRow = (d) => {
+    const { tasks, focus } = state.plan.days[d];
+    const solve = tasks.filter((t) => t.kind === "practice");
+    const other = tasks.filter((t) => !["practice", "apply", "contest", "test", "learn"].includes(t.kind));
+    return `<button class="r ${active(d) ? "done" : ""}" data-act="day" data-to="${d}"><b>${nice(d, { day: "numeric" })} ${nice(d, { weekday: "short" })}</b><span>${esc(solve.length ? solve.map((t) => t.title).join(", ") : tasks.some((t) => t.kind === "contest") ? "Contest, then redo what beat you" : focus)}</span><span class="mut">${esc(other.map((t) => t.title).join(" · "))}</span></button>`;
+  };
+  view.innerHTML = `<h2>Where this goes</h2><p class="lead">You have covered ${pct(g.got)}% of the climb. The plan expects ${pct(g.due)}% by tonight.</p>
+    <div class="mt">${MOUNTAIN}</div>
+    <div>${state.plan.milestones.map((m) => `<div class="ml"><div class="num">${nice(m.date)}</div><b>${esc(m.title)}</b><p style="grid-column:-2/-1" class="mut">${esc(m.why)}</p><p class="pace">${esc(forecast(m))}</p></div>`).join("")}</div>
+    ${known.length ? `<p class="mut" style="padding-top:16px">${elapsed < 3 ? "These are the plan's dates. After 3 days, each one also shows a date based on your real speed." : `Your speed: ${pace.toFixed(1)} problems solved a day. The dates are estimates from that, not promises.`}</p>` : ""}
+    <h3 class="sec">Every day of the plan</h3><p class="mut" style="margin-top:8px">${esc(state.plan.summary)}</p>
+    ${state.plan.phases.map((p) => { const days = planned().filter((d) => d >= p.from && d <= p.to); return `<div class="ph"><b>${esc(p.title)}</b><p class="mut" style="margin-bottom:8px">${esc([p.why, days.length ? "" : `${long(p.from)} to ${long(p.to)}. ${p.topics.join(", ")}`].filter(Boolean).join(" "))}</p>${days.map(dayRow).join("")}</div>`; }).join("")}
+    ${lastPlanned < deadline && !g.whole ? `<div class="note" style="margin-top:26px"><p>Later days are planned a week at a time, from your real results.</p>${aiButton("week", {}, "Plan the next days", "")}</div>` : ""}`;
+
+  const trail = $("trail");
+  const length = trail.getTotalLength();
+  const at = (share) => trail.getPointAtLength(length * Math.min(1, Math.max(0, share)));
+  $("walk").setAttribute("stroke-dasharray", `${Math.min(100, g.got)} 100`);
+  $("walk").style.opacity = g.got > 0.3 ? 1 : 0;
+  const me = at(g.got / 100);
+  $("me").setAttribute("cx", me.x);
+  $("me").setAttribute("cy", me.y);
+  $("dots").innerHTML = state.plan.milestones.filter((m) => m.date < deadline).map((m) => { const p = at(daysApart(start, m.date) / (daysApart(start, deadline) + 1)); return `<circle cx="${p.x}" cy="${p.y}" r="5" fill="#f4f4f1"/>`; }).join("");
 }
 
 /* ---------- Applied ---------- */
-const APP_FIELDS = [["company", "Company", "text"], ["role", "Role", "text"], ["where", "Where you applied", "text"], ["date", "Date", "date"], ["status", "Status", "status"], ["follow", "Follow up on", "date"], ["link", "Link", "url"], ["note", "Note", "text"]];
+const APP_FIELDS = [["company", "Company", "text"], ["role", "Role", "text"], ["where", "Where", "text"], ["date", "Date", "date"], ["status", "Status", "status"], ["follow", "Follow up on", "date"], ["link", "Link", "url"], ["note", "Note", "text"]];
+const IN_ROW = 5;
 
-function appCells(app, prefix) {
-  return APP_FIELDS.map(([name, label, type]) => {
-    const id = `${prefix}.${name}`;
-    const value = drafts.has(id) ? drafts.get(id) : app[name] ?? "";
-    const control = type === "status"
-      ? `<select id="${id}" name="${name}" data-draft="${id}" aria-label="${label}">${meta.appStatuses.map((s) => `<option ${s === value ? "selected" : ""}>${s}</option>`).join("")}</select>`
-      : `<input id="${id}" name="${name}" data-draft="${id}" aria-label="${label}" type="${type}" value="${esc(value)}" ${type === "url" ? 'placeholder="https://"' : ""}>`;
-    return `<td data-label="${label}" class="${["company", "status"].includes(name) ? "brief" : ""}">${control}</td>`;
-  }).join("");
+function appField([name, label, type], app, prefix, show) {
+  const id = `${prefix}.${name}`;
+  const value = drafts.has(id) ? drafts.get(id) : app[name] ?? "";
+  const common = `id="${id}" name="${name}" data-draft="${id}"${show ? "" : ` aria-label="${label}"`}`;
+  const control = type === "status"
+    ? `<select ${common}>${meta.appStatuses.map((s) => `<option ${s === value ? "selected" : ""}>${s}</option>`).join("")}</select>`
+    : `<input ${common} type="${type}" maxlength="500" value="${esc(value)}" ${type === "url" ? 'placeholder="https://"' : ""}>`;
+  return show ? `<div class="${name === "note" ? "long" : ""}"><label for="${id}">${label}</label>${control}</div>` : control;
 }
 
 function drawApplied() {
   const all = [...state.apps].reverse();
   const rows = all.filter((a) => !filter || a.status === filter);
-  const weekAgo = addDays(now, -6);
+  const monday = addDays(now, -((dateOf(now).getDay() + 6) % 7));
   const waiting = all.filter((a) => a.follow && a.follow <= now && !["Offer", "Rejected"].includes(a.status));
-  view.innerHTML = `
-    <h1>Where you applied</h1>
-    <p class="lead">${all.length ? `${plural(all.length, "application")} so far, ${all.filter((a) => a.date >= weekAgo && a.date <= now).length} in the last 7 days.` : "Your own table. Write down every place you apply, so nothing gets forgotten."}</p>
-    ${waiting.length ? `<div class="callout"><p>Time to follow up: ${waiting.map((a) => esc(a.company)).join(", ")}.</p></div>` : ""}
-    <div class="row" style="margin-top:26px"><button data-act="filter" data-status="" aria-pressed="${!filter}">All</button>${meta.appStatuses.filter((s) => all.some((a) => a.status === s)).map((s) => `<button data-act="filter" data-status="${s}" aria-pressed="${filter === s}">${s} ${all.filter((a) => a.status === s).length}</button>`).join("")}${all.length ? `<button class="plain" data-act="csv">Download as a spreadsheet</button>` : ""}</div>
-    <div class="sheet"><table><thead><tr>${APP_FIELDS.map((f) => `<th scope="col">${f[1]}</th>`).join("")}<td></td></tr></thead><tbody>
-      <tr class="add" data-app="">${appCells({ status: "Applied", date: now }, "app.new")}<td><button class="go" data-act="add-app">Add</button></td></tr>
-      ${rows.map((a) => `<tr data-app="${esc(a.id)}" class="${opened.has(`app.${a.id}`) ? "open" : ""}">${appCells(a, `app.${a.id}`)}<td><button class="plain more" data-act="more" data-id="${esc(a.id)}" aria-expanded="${opened.has(`app.${a.id}`)}">${opened.has(`app.${a.id}`) ? "Less" : "All details"}</button><button class="plain" data-act="remove-app" data-id="${esc(a.id)}" aria-label="Remove ${esc(a.company)}">Remove</button></td></tr>`).join("")}
-    </tbody></table></div>
-    ${all.length ? `<p class="mute">Change any cell. It saves by itself.</p>` : ""}`;
+  const start = state.plan.milestones.find((m) => m.title === "Start applying");
+  view.innerHTML = `<h2>Applied</h2><p class="lead">${plural(all.filter((a) => a.date >= monday && a.date <= now).length, "application")} this week, ${all.length} in total.${start && start.date > now ? ` The plan starts on ${long(start.date)}. A great fit can go earlier.` : ""}</p>
+    ${waiting.length ? `<div class="note"><p>Time to follow up: ${waiting.map((a) => esc(a.company)).join(", ")}.</p></div>` : ""}
+    <h3>Your applications</h3>
+    ${all.length > 1 ? `<div class="b" style="margin-top:14px"><button data-act="filter" data-status="" aria-pressed="${!filter}">All</button>${meta.appStatuses.filter((s) => all.some((a) => a.status === s)).map((s) => `<button data-act="filter" data-status="${s}" aria-pressed="${filter === s}">${s} ${all.filter((a) => a.status === s).length}</button>`).join("")}</div>` : ""}
+    ${rows.length ? `<table class="sheet"><thead><tr>${APP_FIELDS.slice(0, IN_ROW).map((f) => `<th scope="col">${f[1]}</th>`).join("")}<td></td></tr></thead><tbody>${rows.map((a) => {
+      const open = opened.has(`app.${a.id}`);
+      return `<tr data-app="${esc(a.id)}">${APP_FIELDS.slice(0, IN_ROW).map((f) => `<td ${["where"].includes(f[0]) ? "data-wide" : ""}>${appField(f, a, `app.${a.id}`)}</td>`).join("")}<td><button class="quiet" data-act="more" data-id="${esc(a.id)}" aria-expanded="${open}">${open ? "Less" : "More"}</button></td></tr>
+      ${open ? `<tr class="more" data-app="${esc(a.id)}"><td colspan="${IN_ROW + 1}"><div class="add">${APP_FIELDS.slice(IN_ROW).map((f) => appField(f, a, `app.${a.id}`, true)).join("")}</div><div class="b" style="margin-top:12px">${a.link ? `<a class="button" href="${esc(a.link)}" target="_blank" rel="noopener">Open the job page</a>` : ""}<button class="quiet" data-act="remove-app" data-id="${esc(a.id)}">Remove</button></div></td></tr>` : ""}`;
+    }).join("")}</tbody></table><p class="mut" style="margin-top:12px">Change any cell. It saves by itself. <button class="quiet" data-act="csv">Download as a spreadsheet</button></p>` : `<p class="t">None yet.</p>`}
+    <h3 class="sec">Add one</h3><form class="add" data-form="add-app" data-app="" style="margin-top:14px">${["company", "role", "where", "link", "status", "date"].map((n) => appField(APP_FIELDS.find((f) => f[0] === n), { status: "Applied", date: now }, "app.new", true)).join("")}<button class="pri">Add</button></form>`;
 }
 
-const readRow = (tr) => ({ id: tr.dataset.app, ...Object.fromEntries([...tr.querySelectorAll("[name]")].map((x) => [x.name, x.value])) });
 const clearRow = (id) => { for (const [name] of APP_FIELDS) drafts.delete(`app.${id || "new"}.${name}`); };
-async function saveRow(tr) {
-  const app = readRow(tr);
+async function saveRow(id) {
+  const old = state.apps.find((a) => a.id === id) || {};
+  const app = { ...old, id };
+  for (const el of view.querySelectorAll(`[data-app="${CSS.escape(id)}"] [name]`)) app[el.name] = el.value;
   if (app.link && !/^https:\/\/\S+\.\S+/.test(app.link)) return say("Start the link with https://");
-  if (await op("saveApp", { app })) { clearRow(app.id); draw(); }
+  if (!app.company.trim()) return say("Write the company name.");
+  if (await op("saveApp", { app })) { clearRow(id); draw(); }
 }
 
 function downloadCsv() {
@@ -342,39 +419,67 @@ function downloadCsv() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/* ---------- Read ---------- */
+let news = null;
+let newsFor = "";
+let allNews = false;
+const LEVELS = ["starting out", "knows the basics", "wants the hard parts"];
+
+async function loadNews() {
+  const key = `${now}|${state.profile.kind}|${state.profile.stage}|${state.profile.reading}|${(meta.feeds || []).join()}`;
+  if (newsFor === key) return;
+  newsFor = key;
+  try { news = await api(`/api/news?day=${now}`); } catch (error) { newsFor = ""; say(error.message); return; }
+  if (current() === "read" && !setup) draw();
+}
+
+function drawRead() {
+  loadNews();
+  const item = (x) => `<div class="f"><small>${esc(x.kind)}, ${esc(x.from)}</small>${outside(x.u, x.t)}<p>${esc(x.why)}</p><button class="quiet" style="margin:6px 0 0 -16px" data-act="ask" data-about="${esc(x.why)}" data-text="${esc(x.t)}">Explain at my level</button></div>`;
+  const days = Object.keys(news?.days || {}).filter((d) => d <= now && news.days[d].length).sort().reverse();
+  const level = news?.level ?? 0;
+  view.innerHTML = `<h2>Worth reading</h2><p class="lead">A few links each day. Read one after your work, not before.</p>
+    ${!news ? `<p class="wait" role="status">Looking for today's links</p>` : `
+    ${news.update ? `<div class="note"><p>Version ${esc(news.update)} of Switchback is out. On the computer that runs it, stop the app, run <code>git pull</code>, and start it again. Your data stays.</p></div>` : ""}
+    ${news.failed ? `<p class="mut" style="padding-bottom:14px">No news site could be reached. Check your internet, then open this tab again.</p>` : ""}
+    ${(allNews ? days : days.slice(0, 1)).map((d) => `<p class="mut" style="padding:14px 0">${d === now ? "Today" : long(d)}</p>${news.days[d].map(item).join("")}`).join("")}
+    ${news.classics.length && (allNews || !days.length) ? `<p class="mut" style="padding:14px 0">Good on any day</p>${news.classics.map(item).join("")}` : ""}
+    ${!days.length && !news.classics.length && !news.failed ? `<p>Nothing new today.</p>` : ""}
+    ${days.length > 1 || (days.length && news.classics.length) ? `<button data-act="older">${allNews ? "Show only the newest" : "Show older links"}</button>` : ""}
+    <div class="note" style="margin-top:36px"><p>Chosen for someone who ${level ? LEVELS[level] : `is ${LEVELS[0]}`}, with your current topics first.</p><div class="b"><button data-act="reading" data-step="-1" ${level === 0 ? "disabled" : ""}>Too hard</button><button data-act="reading" data-step="1" ${level === 2 ? "disabled" : ""}>Too easy</button></div></div>
+    <p class="mut">${meta.local ? `Add your own sites in <a href="#settings">Settings</a>.` : "Your own sites can be added in Settings on your computer."}</p>`}`;
+}
+
 /* ---------- Progress ---------- */
 function drawProgress() {
-  const practice = everyTask().filter(({ task }) => task.kind === "practice");
-  const minutes = Object.values(state.log).reduce((n, l) => n + (l.min || 0), 0);
-  const activeDays = Object.keys(state.log).filter(active).length;
+  const known = [...problems().values()];
+  const count = (...s) => known.filter((p) => s.includes(p.status)).length;
+  const { start, deadline } = state.profile;
+  let worked = 0;
+  let study = 0;
+  for (let d = start; d <= now && d <= deadline; d = addDays(d, 1)) { if (active(d)) worked++; if (active(d) || isStudyDay(d)) study++; }
   const topics = new Map();
-  for (const { date, task } of practice) {
-    const name = task.topic || state.plan.days[date].focus;
-    const t = topics.get(name) || { self: 0, hint: 0, stuck: 0, all: 0 };
-    t.all++;
-    if (marked(date, task.id)) t[marked(date, task.id)]++;
-    topics.set(name, t);
+  for (const p of known) { const name = p.task.topic || state.plan.days[p.date].focus; topics.set(name, [...(topics.get(name) || []), p]); }
+
+  const at = dateOf(clamp(shown));
+  const [y, m] = [at.getFullYear(), at.getMonth()];
+  const from = start.slice(0, 7) === isoOf(at).slice(0, 7) ? Math.max(1, dateOf(start).getDate() - dateOf(start).getDay()) : 1;
+  let month = `<b>${at.toLocaleDateString("en-GB", { month: "long" })}</b><div class="g">${WEEKDAYS.map((w) => `<span>${w[0]}</span>`).join("")}${"<i></i>".repeat(new Date(y, m, from).getDay())}`;
+  for (let k = from; k <= new Date(y, m + 1, 0).getDate(); k++) {
+    const d = isoOf(new Date(y, m, k));
+    month += `<button data-act="day" data-to="${d}" class="${d < start || d > deadline ? "off" : ""} ${active(d) ? "done" : ""} ${d === now ? "now" : ""}" aria-label="${long(d)}${active(d) ? ", done" : ""}">${k}</button>`;
   }
-  const monday = addDays(now, -((dateOf(now).getDay() + 6) % 7));
-  const first = addDays(monday, -77);
-  let squares = "";
-  for (let i = 0; i < 84; i++) {
-    const d = addDays(first, i);
-    const tasks = state.plan.days[d]?.tasks || [];
-    const n = tasks.filter((t) => marked(d, t.id)).length;
-    const level = d > now ? "future" : tasks.length && n >= tasks.length ? "full" : active(d) ? "some" : "";
-    squares += `<i class="${level} ${d === now ? "today" : ""}" title="${nice(d)}: ${n} of ${tasks.length} done"></i>`;
-  }
-  const waiting = Object.entries(state.reviews).map(([id, r]) => ({ due: r.due, task: everyTask().find((x) => x.task.id === id)?.task })).filter((x) => x.task).sort((a, b) => a.due.localeCompare(b.due));
-  const notes = Object.keys(state.log).filter((d) => state.log[d].note || state.log[d].review).sort().reverse();
-  view.innerHTML = `
-    <h1>How it is going</h1>
-    <p class="lead">Built only from what you mark. If you used a hint, say so.</p>
-    <div class="figures"><div><b>${streak()}</b>day streak</div><div><b>${activeDays}</b>days studied</div><div><b>${practice.filter(({ date, task }) => marked(date, task.id) === "self").length}</b>solved alone</div><div><b>${(minutes / 60).toFixed(minutes < 600 && minutes ? 1 : 0)}</b>focused hours</div></div>
-    <section><h2>Last 12 weeks</h2><p class="mute">Days off do not break your streak.</p><div class="squares" role="img" aria-label="${activeDays} active days">${squares}</div></section>
-    ${topics.size ? `<section><h2>Practice by topic</h2>${[...topics].map(([name, t]) => `<div class="topic"><b>${esc(name)}</b><div class="bar">${["self", "hint", "stuck"].map((k, i) => t[k] ? `<i style="width:${(t[k] / t.all) * 100}%;background:var(--s${i + 1})"></i>` : "").join("")}</div><span class="mute">${t.self + t.hint + t.stuck ? `${t.self} alone, ${t.hint} hint, ${t.stuck} stuck` : `${t.all} to do`}</span></div>`).join("")}</section>` : ""}
-    <section><h2>Coming back to you</h2>${waiting.length ? waiting.map((x) => `<div class="line"><b>${x.due <= now ? "Now" : nice(x.due)}</b><span>${esc(x.task.title)}</span></div>`).join("") : `<p class="mute">Problems that needed a hint return here after 2, 7 and 21 days.</p>`}</section>
-    ${notes.length ? `<section><h2>Your days</h2>${notes.map((d) => `<div class="line"><b>${nice(d)}</b><div class="prose">${state.log[d].note ? `<p>${esc(state.log[d].note)}</p>` : ""}${state.log[d].review ? fold(`review.${d}`, "Review", prose(state.log[d].review)) : ""}</div></div>`).join("")}</section>` : ""}`;
+  const n = streak();
+  const notes = Object.keys(state.log).filter((d) => state.log[d].note).sort().reverse();
+  const keys = planned().filter((d) => d <= now && state.plan.days[d].key).reverse();
+  view.innerHTML = `<h2>Where you stand</h2><p class="lead">Built only from what you mark. If you used a hint, say so.</p>
+    <div class="kp">${[[count("self"), "solved alone"], [count("hint", "stuck"), "to redo"], [`${worked}/${study}`, "days worked"], [state.apps.length, state.apps.length === 1 ? "application" : "applications"]].map((x) => `<div><div class="num">${x[0]}</div>${x[1]}</div>`).join("")}</div>
+    <h3>${n ? `${n}-day streak` : "Start your streak today"}</h3><p class="mut">Missing one day is fine. Never miss two in a row.</p>
+    <div style="margin-top:14px">${month}</div></div>
+    <h3>Growth</h3>${growth().list.map((g) => { const share = (g[1] / g[2]) * 100; return `<div class="tr"><div><span>${esc(g[0])}</span><span>${Math.round(share)}%</span></div><div class="bar"><i class="i1" style="width:${share}%"></i></div></div>`; }).join("")}
+    ${topics.size ? `<h3 class="sec">By topic</h3><p class="mut" style="margin-bottom:10px">White: solved alone. Grey: with a hint. Red: stuck.</p>${[...topics].map(([name, list]) => { const c = (s) => list.filter((p) => p.status === s).length; const [a, h, x] = [c("self"), c("hint"), c("stuck")]; const w = (v) => (v / list.length) * 100; return `<div class="tp"><b>${esc(name)}</b><div class="bar"><i class="i1" style="width:${w(a)}%"></i><i class="i2" style="width:${w(h)}%"></i><i class="i3" style="width:${w(x)}%"></i></div><span class="mut">${a + h + x ? `${a} alone, ${h} hint, ${x} stuck` : `${list.length} to go`}</span></div>`; }).join("")}` : ""}
+    <h3 class="sec">Remember these</h3>${keys.map((d) => `<div class="t"><small>${long(d)}</small><p>${esc(state.plan.days[d].key)}</p></div>`).join("") || `<p class="t">One idea from each day collects here.</p>`}
+    <h3 class="sec">What you missed</h3>${notes.map((d) => `<div class="t"><small>${long(d)}</small><p>${esc(state.log[d].note)}</p></div>`).join("") || `<p class="t">Your daily one-liners collect here.</p>`}`;
 }
 
 /* ---------- Settings ---------- */
@@ -384,39 +489,40 @@ function connectForm() {
   const chosen = drafts.get("provider") || meta.provider || "claude";
   const p = meta.providers.find((x) => x.id === chosen);
   return `<form class="stack" data-form="connect" style="margin-top:16px">
-    <div class="row">${meta.providers.map((x) => `<button type="button" data-act="provider" data-id="${x.id}" aria-pressed="${x.id === chosen}">${x.name}</button>`).join("")}</div>
-    <div><label for="key">${p.name} API key</label><input id="key" type="password" autocomplete="off" data-draft="key" value="${typed("key", "")}" placeholder="${p.hasKey ? "Saved. Paste a new one to replace it" : "Paste your key"}"><p class="mute" style="margin-top:6px"><a href="${p.keysPage}" target="_blank" rel="noopener">Get a ${p.name} key</a>. It is billed for what you use, separately from a ${p.name} subscription.${p.fromEnv ? " A key from your system settings is in use." : ""}</p></div>
+    <div class="b">${meta.providers.map((x) => `<button type="button" data-act="provider" data-id="${x.id}" aria-pressed="${x.id === chosen}">${x.name}</button>`).join("")}</div>
+    <div><label for="key">${p.name} API key</label><input id="key" type="password" autocomplete="off" data-draft="key" value="${typed("key", "")}" placeholder="${p.hasKey ? "Saved. Paste a new one to replace it" : "Paste your key"}"><p class="mut" style="margin-top:6px"><a href="${p.keysPage}" target="_blank" rel="noopener">Get a ${p.name} key</a>. It is billed for what you use, separately from a ${p.name} subscription.${p.fromEnv ? " A key from your system settings is in use." : ""}</p></div>
     <div><label for="model">Model</label><input id="model" list="models" data-draft="model.${p.id}" value="${typed(`model.${p.id}`, p.model)}"><datalist id="models">${models.map((m) => `<option value="${esc(m)}">`).join("")}</datalist></div>
-    <div class="row"><button class="go">${meta.provider === chosen ? "Save" : `Connect ${p.name}`}</button>${p.hasKey && !p.fromEnv ? `<button type="button" class="plain" data-act="forget-key" data-id="${p.id}">Remove the saved key</button>` : ""}</div>
+    <div class="b"><button class="pri">${meta.provider === chosen ? "Save" : `Connect ${p.name}`}</button>${p.hasKey && !p.fromEnv ? `<button type="button" class="quiet" data-act="forget-key" data-id="${p.id}">Remove the saved key</button>` : ""}</div>
   </form>`;
 }
 
 function ownAssistant() {
   const command = meta.command.map(shellQuote).join(" ");
   const config = JSON.stringify({ mcpServers: { switchback: { command: meta.command[0], args: meta.command.slice(1) } } }, null, 2);
-  return `<p class="mute">Your assistant writes the roadmap and lessons, and they appear here. This uses your normal plan, with its normal limits.</p>
-    ${fold("own.claude", "Claude Code", `<div class="stack"><p>Run this once in a terminal. Then open Claude Code and say "make my Switchback roadmap".</p><pre><code>claude mcp add --scope user --transport stdio switchback -- ${esc(command)}</code></pre></div>`)}
-    ${fold("own.codex", "ChatGPT desktop app or Codex", `<div class="stack"><p>Run this once in a terminal with Codex installed. The ChatGPT desktop app shares the same setup.</p><pre><code>codex mcp add switchback -- ${esc(command)}</code></pre></div>`)}
-    ${fold("own.desktop", "Claude Desktop", `<div class="stack"><p>In Claude Desktop, open Settings, Developer, Edit Config. Add this and restart Claude Desktop.</p><pre><code>${esc(config)}</code></pre></div>`)}`;
+  return `<p class="mut">Your assistant writes the roadmap and lessons, and they appear here. This uses your normal plan, with its normal limits.</p>
+    ${fold("own.claude", "Claude Code", `<div class="stack"><p>Run this once in a terminal. Then open Claude Code and say "make my Switchback roadmap".</p><pre>claude mcp add --scope user --transport stdio switchback -- ${esc(command)}</pre></div>`)}
+    ${fold("own.codex", "ChatGPT desktop app or Codex", `<div class="stack"><p>Run this once in a terminal with Codex installed. The ChatGPT desktop app shares the same setup.</p><pre>codex mcp add switchback -- ${esc(command)}</pre></div>`)}
+    ${fold("own.desktop", "Claude Desktop", `<div class="stack"><p>In Claude Desktop, open Settings, Developer, Edit Config. Add this and restart Claude Desktop.</p><pre>${esc(config)}</pre></div>`)}`;
 }
 
 function drawSettings() {
   const ai = meta.local ? `
-    <section><h2>Your AI</h2><p>${meta.provider ? `Connected to ${meta.providerName}.` : "Not connected. Every AI button still works by copy and paste."}</p>
-      <h3 style="margin-top:28px">Use an API key</h3>${connectForm()}
-      <h3 style="margin-top:36px">Use the subscription you already pay for</h3>${ownAssistant()}</section>
-    <section><h2>On your phone</h2>${meta.phone.on ? `<p>Connect your phone to the same Wi-Fi and open:</p><p style="font-size:24px;font-weight:750;margin:10px 0;overflow-wrap:anywhere">${esc(meta.phone.url)}</p><p>Then enter this code: <b style="font-size:24px;letter-spacing:.08em">${esc(meta.phone.code)}</b></p><p class="mute" style="margin:10px 0 16px">Add the page to your home screen to open it like an app. It works while this computer is on and Switchback is running. Use it only on a Wi-Fi network you trust.</p><button data-act="phone" data-on="">Turn off and sign out phones</button>` : `<p style="margin-bottom:14px">${meta.phone.available ? "Open the same plan on your phone over your Wi-Fi." : "Connect this computer to Wi-Fi first, then restart Switchback."}</p><button data-act="phone" data-on="1" ${meta.phone.available ? "" : "disabled"}>Turn on phone access</button>`}</section>`
-    : `<section><h2>Your AI and phone access</h2><p>${meta.provider ? `Connected to ${meta.providerName}. ` : ""}For your safety, change these on the computer that runs Switchback.</p></section>`;
-  view.innerHTML = `<h1>Settings</h1>${ai}
-    <section><h2>Daily reminder</h2><p style="margin-bottom:14px">Add your study days and milestones to your phone or computer calendar. It rings at ${esc(state.profile.remind)}.</p><a class="button" href="/api/calendar" download>Download the calendar file</a></section>
-    <section><h2>Your answers</h2><p style="margin-bottom:14px">${esc(state.profile.goal)}, by ${nice(state.profile.deadline, { day: "numeric", month: "long", year: "numeric" })}.</p><button data-act="edit-answers">Change my answers</button></section>
-    <section><h2>Your data</h2><p style="margin-bottom:14px">Everything stays in ${meta.local ? `<code>${esc(meta.dataDir)}</code>` : "a folder on your computer"}. Only what you ask the AI about is sent to it.</p>
-      <div class="row"><a class="button" href="/api/backup" download>Download a backup</a><label class="button" style="margin:0">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label><button class="plain" data-act="start-over">Start over</button></div></section>`;
+    <section class="set"><h3>Your AI</h3><p>${meta.provider ? `Connected to ${meta.providerName}.` : "Not connected. Every AI button still works by copy and paste."}</p>
+      <h4>Use an API key</h4>${connectForm()}
+      <h4>Use the subscription you already pay for</h4>${ownAssistant()}</section>
+    <section class="set"><h3>On your phone</h3>${meta.phone.on ? `<p>Connect your phone to the same Wi-Fi and open:</p><p style="font-size:24px;font-weight:800;margin:10px 0;overflow-wrap:anywhere">${esc(meta.phone.url)}</p><p>Then enter this code: <b style="font-size:24px;letter-spacing:.08em">${esc(meta.phone.code)}</b></p><p class="mut" style="margin:10px 0 16px">Add the page to your home screen to open it like an app. It works while this computer is on and Switchback is running. Use it only on a Wi-Fi network you trust.</p><button data-act="phone" data-on="">Turn off and sign out phones</button>` : `<p style="margin-bottom:14px">${meta.phone.available ? "Open the same plan on your phone over your Wi-Fi." : "Connect this computer to Wi-Fi first, then restart Switchback."}</p><button data-act="phone" data-on="1" ${meta.phone.available ? "" : "disabled"}>Turn on phone access</button>`}</section>`
+    : `<section class="set"><h3>Your AI and phone access</h3><p>${meta.provider ? `Connected to ${meta.providerName}. ` : ""}For your safety, change these on the computer that runs Switchback.</p></section>`;
+  view.innerHTML = `<h2 style="margin-bottom:26px">Settings</h2>${ai}
+    <section class="set"><h3>Daily reminder</h3><p style="margin-bottom:14px">Add your study days and milestones to your phone or computer calendar. It rings at ${esc(state.profile.remind)}.</p><a class="button" href="/api/calendar" download>Download the calendar file</a></section>
+    ${meta.local ? `<section class="set"><h3>Your own reading</h3><p>Paste the RSS links of sites you like, one on each line. Two new articles from each appear first on the Read tab.</p><form class="stack" data-form="feeds" style="margin-top:14px"><textarea id="feeds" aria-label="RSS links" rows="3" data-draft="feeds" placeholder="https://">${typed("feeds", meta.feeds.join("\n"))}</textarea><div><button>Save</button></div></form></section>` : ""}
+    <section class="set"><h3>Your answers</h3><p style="margin-bottom:14px">${esc(state.profile.goal)}, by ${nice(state.profile.deadline, { day: "numeric", month: "long", year: "numeric" })}.</p><button data-act="edit-answers">Change my answers</button></section>
+    <section class="set"><h3>Your data</h3><p style="margin-bottom:14px">Everything stays in ${meta.local ? `<code>${esc(meta.dataDir)}</code>` : "a folder on your computer"}. Only what you ask the AI about is sent to it. The Read tab and the font load from public websites, and nothing about you is sent there.</p>
+      <div class="b"><a class="button" href="/api/backup" download>Download a backup</a><label class="button" style="margin:0">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label><button class="quiet" data-act="start-over">Start over</button></div>${meta.local ? `<p class="mut" style="margin-top:14px">Version ${esc(meta.version)}. To update, stop the app, run <code>git pull</code> in its folder, and start it again.</p>` : ""}</section>`;
 }
 
 /* ---------- the questions ---------- */
-const BLANK = { goal: "", kind: "coding", topics: "", deadline: "", hours: 2, daysOff: [], level: "", known: "", weak: "", work: "", style: "steady", language: "English", remind: "19:00", name: "" };
-const field = (name, label, hint = "", rows = 0) => `<div><label for="q-${name}">${label}</label>${rows ? `<textarea id="q-${name}" data-setup="${name}" rows="${rows}">${esc(setup.form[name])}</textarea>` : `<input id="q-${name}" data-setup="${name}" value="${esc(setup.form[name])}">`}${hint ? `<p class="mute" style="margin-top:6px">${hint}</p>` : ""}</div>`;
+const BLANK = { goal: "", kind: "coding", topics: "", deadline: "", hours: 2, daysOff: [], stage: "zero", code: "C++", jobs: true, level: "", known: "", weak: "", work: "", style: "steady", language: "English", remind: "19:00", name: "" };
+const field = (name, label, hint = "", rows = 0) => `<div><label for="q-${name}">${label}</label>${rows ? `<textarea id="q-${name}" data-setup="${name}" rows="${rows}">${esc(setup.form[name])}</textarea>` : `<input id="q-${name}" data-setup="${name}" value="${esc(setup.form[name])}">`}${hint ? `<p class="mut" style="margin-top:6px">${hint}</p>` : ""}</div>`;
 const pick = (name, value, label, extra = "") => `<button type="button" class="${extra ? "choice" : ""}" data-act="pick" data-name="${name}" data-value="${esc(value)}" aria-pressed="${String(setup.form[name]) === String(value)}">${label}${extra ? `<span>${extra}</span>` : ""}</button>`;
 
 const QUESTIONS = [
@@ -424,34 +530,35 @@ const QUESTIONS = [
       <div><p class="label">What kind of goal is it?</p><div class="stack" style="gap:10px">${pick("kind", "coding", "Coding interviews", "Data structures, algorithms, contests")}${pick("kind", "web", "Web development", "Build and ship real sites and apps")}${pick("kind", "other", "Something else", "An exam, a language, any subject")}</div></div>
       ${setup.form.kind === "other" ? field("topics", "Topics to cover, separated by commas", "Leave it empty if you want an AI to choose them.", 3) : ""}`,
     check: () => (setup.form.goal.trim() ? "" : "Write your goal first.") },
-  { title: "By when?", body: () => `<div class="row">${[[30, "1 month"], [60, "2 months"], [90, "3 months"], [180, "6 months"]].map(([n, label]) => pick("deadline", addDays(now, n), label)).join("")}</div>
+  { title: "By when?", body: () => `<div class="b">${[[30, "1 month"], [60, "2 months"], [90, "3 months"], [180, "6 months"]].map(([n, label]) => pick("deadline", addDays(now, n), label)).join("")}</div>
       <div><label for="q-deadline">Or choose a date</label><input type="date" id="q-deadline" data-setup="deadline" min="${addDays(now, 1)}" value="${esc(setup.form.deadline)}"></div>`,
     check: () => (setup.form.deadline > now ? "" : "Choose a date after today.") },
-  { title: "How much time do you really have?", body: () => `<div><p class="label">Hours on a normal day</p><div class="row">${[0.5, 1, 2, 3, 4, 6].map((n) => pick("hours", n, n === 0.5 ? "½" : n)).join("")}</div><p class="mute" style="margin-top:8px">Choose what you can keep on a bad week, not your best day.</p></div>
-      <div><p class="label">Days off every week</p><div class="row">${WEEKDAYS.map((w, i) => `<button type="button" data-act="day-off" data-value="${i}" aria-pressed="${setup.form.daysOff.includes(i)}">${w}</button>`).join("")}</div></div>`,
+  { title: "How much time do you really have?", body: () => `<div><p class="label">Hours on a normal day</p><div class="b">${[0.5, 1, 2, 3, 4, 6].map((n) => pick("hours", n, n === 0.5 ? "½" : n)).join("")}</div><p class="mut" style="margin-top:8px">Choose what you can keep on a bad week, not your best day.</p></div>
+      <div><p class="label">Days off every week</p><div class="b">${WEEKDAYS.map((w, i) => `<button type="button" data-act="day-off" data-value="${i}" aria-pressed="${setup.form.daysOff.includes(i)}">${w}</button>`).join("")}</div></div>`,
     check: () => (setup.form.daysOff.length < 7 ? "" : "Keep at least one study day.") },
-  { title: "Where do you stand today?", body: () => `${field("level", "Describe your level honestly", "What you have done, what you forgot, how long ago.", 3)}${field("known", "Topics you already know well", "Separate them with commas.")}${field("weak", "What do you struggle with?", "", 2)}`, check: () => "" },
-  { title: "What are you already working on?", body: () => field("work", "Your job, projects or course work", "Your roadmap can turn real work into lessons. Leave out anything confidential. You can skip this.", 4), check: () => "" },
+  { title: "Where do you stand today?", body: () => `<div class="stack" style="gap:10px;margin:0">${pick("stage", "zero", "Starting from the beginning", "New to it, or I forgot most of it")}${pick("stage", "some", "I know the basics", "Easy ones are fine, medium ones are not")}${pick("stage", "strong", "I am comfortable", "Give me the hard parts")}</div>
+      ${setup.form.kind === "coding" ? `<div><p class="label">Which language do you solve in?</p><div class="b">${["C++", "Java", "Python", "JavaScript"].map((l) => pick("code", l, l)).join("")}</div></div>` : ""}
+      ${field("level", "Describe your level honestly", "What you have done, what you forgot, how long ago.", 3)}${field("known", "Topics you already know well", "Separate them with commas.")}${field("weak", "What do you struggle with?", "", 2)}`, check: () => "" },
+  { title: "What are you already working on?", body: () => `<div><p class="label">Are you applying for jobs?</p><div class="b">${pick("jobs", true, "Yes")}${pick("jobs", false, "No")}</div></div>${field("work", "Your job, projects or course work", "Your roadmap can turn real work into lessons. Leave out anything confidential. You can skip this.", 4)}`, check: () => "" },
   { title: "How should it treat you?", body: () => `<div class="stack" style="gap:10px">${pick("style", "gentle", "Gentle", "Easy to restart after a bad day")}${pick("style", "steady", "Steady", "A clear plan with room for life")}${pick("style", "strict", "Strict", "Demanding, and honest when you slip")}</div>${field("language", "Language for your lessons and reviews")}<div><label for="q-remind">Remind me at</label><input type="time" id="q-remind" data-setup="remind" value="${esc(setup.form.remind)}"></div>`, check: () => "" },
 ];
 
 function drawSetup() {
-  const mark = `<div class="brand">${document.querySelector("#top .brand").innerHTML}</div>`;
-  const marks = `<div class="marks" role="img" aria-label="Step ${setup.step + 1} of ${QUESTIONS.length + 1}">${[...QUESTIONS, 0].map((_, i) => `<i class="${i < setup.step ? "done" : i === setup.step ? "now" : ""}"></i>`).join("")}</div>`;
+  const mark = `<div class="brand">Switchback</div><div class="marks" role="img" aria-label="Step ${setup.step + 1} of ${QUESTIONS.length + 1}"><i style="width:${((setup.step + 1) / (QUESTIONS.length + 1)) * 100}%"></i></div>`;
   if (setup.step < QUESTIONS.length) {
     const q = QUESTIONS[setup.step];
-    view.innerHTML = `<form class="ask" data-form="question" novalidate>${mark}${marks}<h1>${q.title}</h1><div class="stack">${q.body()}</div><p class="error" id="q-error" role="alert"></p><div class="row"><button class="go">Next</button>${setup.step ? `<button type="button" class="plain" data-act="back">Back</button>` : ""}${state.profile && state.plan ? `<button type="button" class="plain" data-act="cancel-setup">Cancel</button>` : ""}</div></form>`;
+    view.innerHTML = `<form class="ask" data-form="question" novalidate>${mark}<h2>${q.title}</h2><div class="stack">${q.body()}</div><p class="error" id="q-error" role="alert"></p><div class="b"><button class="pri">Next</button>${setup.step ? `<button type="button" class="quiet" data-act="back">Back</button>` : ""}${state.profile && state.plan ? `<button type="button" class="quiet" data-act="cancel-setup">Cancel</button>` : ""}</div></form>`;
     return;
   }
   const busy = isRunning("roadmap");
-  view.innerHTML = `<div class="ask">${mark}${marks}<h1>${busy ? "Your roadmap is being written" : "Who should write your roadmap?"}</h1>${state.plan ? `<p class="lead">A new roadmap replaces the current one and clears its progress. Your applications stay.</p>` : ""}<div class="stack">
+  view.innerHTML = `<div class="ask">${mark}<h2>${busy ? "Your roadmap is being written" : "Who should write your roadmap?"}</h2>${state.plan ? `<p class="lead">A new roadmap replaces the current one and clears its progress. Your applications stay.</p>` : ""}<div class="stack">
     ${busy ? `<p class="wait" role="status">${esc(meta.providerName)} is planning it. This can take a few minutes.</p>` : `
-    ${meta.provider ? `<button class="choice go" data-act="make" data-how="ai">${esc(meta.providerName)}, now<span>Uses the account you connected</span></button>` : ""}
+    ${meta.provider ? `<button class="choice pri" data-act="make" data-how="ai">${esc(meta.providerName)}, now<span>Uses the account you connected</span></button>` : ""}
+    <button class="choice" data-act="make" data-how="starter">No AI needed, build it now<span>A full day-by-day roadmap, fitted to your answers</span></button>
     <button class="choice" data-act="make" data-how="paste">Claude or ChatGPT, by copy and paste<span>Works with any account, free ones too</span></button>
     ${!meta.provider && meta.local ? fold("connect", "Connect an API key, so it is one tap from now on", connectForm()) : ""}
-    ${meta.local ? fold("own", "Let Claude Code, Claude Desktop or the ChatGPT app write it", ownAssistant()) : ""}
-    <button class="choice" data-act="make" data-how="starter">No AI, use a ready-made roadmap<span>Fitted to your dates, hours and topics</span></button>`}
-  </div>${busy ? "" : `<div class="row"><button class="plain" data-act="back">Back</button>${state.plan ? `<button class="plain" data-act="cancel-setup">Keep my current roadmap</button>` : ""}</div>`}</div>`;
+    ${meta.local ? fold("own", "Let Claude Code, Claude Desktop or the ChatGPT app write it", ownAssistant()) : ""}`}
+  </div>${busy ? "" : `<div class="b"><button class="quiet" data-act="back">Back</button>${state.plan ? `<button class="quiet" data-act="cancel-setup">Keep my current roadmap</button>` : ""}</div>`}</div>`;
 }
 const planMark = () => (state.plan ? `${state.plan.title}|${planned().length}|${Object.values(state.plan.days)[0]?.tasks[0]?.id}` : "");
 const keepSetup = () => memory.set("setup", setup);
@@ -460,27 +567,39 @@ function endSetup() { setup = null; keepSetup(); shown = now; openStep = null; l
 /* ---------- pairing a phone ---------- */
 function drawPair() {
   $("top").hidden = true;
-  $("coach-open").hidden = true;
-  view.innerHTML = `<form class="ask" data-form="pair"><div class="brand">${document.querySelector("#top .brand").innerHTML}</div><h1>Enter the code</h1><p class="lead">It is in Settings, under "On your phone", on the computer that runs Switchback.</p><div class="stack"><input id="code" aria-label="Code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required style="font-size:28px;letter-spacing:.15em"></div><p class="error" id="q-error" role="alert"></p><button class="go">Open my plan</button></form>`;
+  $("open").hidden = true;
+  view.innerHTML = `<form class="ask" data-form="pair"><div class="brand">Switchback</div><h2>Enter the code</h2><p class="lead">It is in Settings, under "On your phone", on the computer that runs Switchback.</p><div class="stack"><input id="code" aria-label="Code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required style="font-size:28px;letter-spacing:.15em"></div><p class="error" id="q-error" role="alert"></p><button class="pri">Open my plan</button></form>`;
 }
 
-/* ---------- coach ---------- */
-function drawCoach() {
-  if (!$("coach").open) return;
-  const pending = isRunning("chat");
-  if (!$("coach-form")) {
-    $("coach").innerHTML = `<div class="row wide"><h2 id="coach-title">Your coach</h2><button data-act="close-coach">Close</button></div><div id="coach-log" aria-live="polite"></div><form id="coach-form" data-form="chat"><label for="coach-text">Ask, or paste code with a bug</label><textarea id="coach-text" rows="3" maxlength="12000" required></textarea><p class="row" style="margin-top:10px"><button class="go">Send</button><button type="button" class="plain" data-act="clear-chat">Clear</button></p></form>`;
-  }
-  const log = $("coach-log");
-  const html = (state.chat.map((m) => (m.who === "me" ? `<div class="me">${esc(m.text)}</div>` : `<div class="prose">${prose(m.text)}</div>`)).join("") || `<p class="mute">It knows your goal and today's tasks. When you are stuck, it gives a hint before the answer.</p>`)
-    + (pending ? `${asked ? `<div class="me">${esc(asked)}</div>` : ""}<p class="wait">Thinking</p>` : "");
-  if (log.dataset.html !== html) { log.innerHTML = html; log.dataset.html = html; log.scrollTop = log.scrollHeight; }
-  $("coach-form").querySelector(".go").disabled = pending;
-}
+/* ---------- the Ask panel ---------- */
 let asked = "";
+let chatOpen = false;
+function drawChat() {
+  const title = `Ask ${aiName()}`;
+  $("open").textContent = title;
+  $("open").hidden = Boolean(setup) || chatOpen;
+  $("chat").hidden = Boolean(setup) || !chatOpen;
+  if ($("chat").hidden) return;
+  const pending = isRunning("chat");
+  $("chat-title").textContent = title;
+  $("chat-note").innerHTML = meta.provider ? "It sees your goal and today's tasks. It cannot change your plan." : meta.local ? `No account is connected, so you copy the question into Claude or ChatGPT and paste the answer back. <a href="#settings">Connect one</a>.` : "No account is connected, so you copy the question into Claude or ChatGPT and paste the answer back.";
+  const log = $("log");
+  const html = (state.chat.map((m) => (m.who === "me" ? `<div class="m u">${esc(m.text)}</div>` : `<div class="m read">${prose(m.text)}</div>`)).join("") || (pending || asked ? "" : `<p class="mut">Ask about a concept, get a hint, or paste code with a bug.</p>`))
+    + (pending ? `${asked ? `<div class="m u">${esc(asked)}</div>` : ""}<div class="m">Thinking…</div>` : "");
+  if (log.dataset.html !== html) { log.innerHTML = html; log.dataset.html = html; log.scrollTop = log.scrollHeight; }
+  $("cs").disabled = pending;
+}
+function openChat(text = "") {
+  chatOpen = true;
+  if (text && !$("ci").value.trim()) $("ci").value = text;
+  drawChat();
+  $("log").scrollTop = $("log").scrollHeight;
+  $("ci").focus();
+}
+function closeChat() { chatOpen = false; drawChat(); }
 
 /* ---------- drawing ---------- */
-const VIEWS = { today: drawToday, roadmap: drawRoadmap, applied: drawApplied, progress: drawProgress, settings: drawSettings };
+const VIEWS = { today: drawToday, roadmap: drawRoadmap, applied: drawApplied, read: drawRead, progress: drawProgress, settings: drawSettings };
 const current = () => (Object.hasOwn(VIEWS, location.hash.slice(1)) ? location.hash.slice(1) : "today");
 
 function draw() {
@@ -489,10 +608,9 @@ function draw() {
   const at = view.contains(document.activeElement) && "selectionStart" in document.activeElement ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   if (!setup && (!state.profile || !state.plan)) setup = { step: state.profile ? QUESTIONS.length : 0, before: planMark(), form: { ...BLANK, deadline: addDays(now, 60), ...state.profile } };
   $("top").hidden = Boolean(setup);
-  $("coach-open").hidden = Boolean(setup);
-  view.className = !setup && current() === "applied" ? "wide" : "";
   if (setup) drawSetup();
   else {
+    $("plan-name").textContent = planName();
     VIEWS[current()]();
     for (const a of document.querySelectorAll("nav a")) a.hash === `#${current()}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   }
@@ -501,7 +619,7 @@ function draw() {
     el.focus({ preventScroll: true });
     if (at?.[0] != null) try { el.setSelectionRange(...at); } catch { /* date and number fields have no caret */ }
   }
-  drawCoach();
+  drawChat();
 }
 
 async function refresh(force) {
@@ -541,6 +659,8 @@ document.addEventListener("input", (e) => {
   if (el.dataset.setup) { setup.form[el.dataset.setup] = el.value; keepSetup(); return; }
   if (!el.dataset.draft) return;
   drafts.set(el.dataset.draft, el.value);
+  const after = el.parentElement.querySelector("[data-after]");
+  if (after) after.hidden = !el.value.trim();
   if (el.id === "note") {
     const date = shown;
     saveSoon(`note.${date}`, () => quietly("note", { date, note: drafts.get(`note.${date}`) }, [`note.${date}`]));
@@ -557,7 +677,7 @@ document.addEventListener("input", (e) => {
 
 document.addEventListener("change", async (e) => {
   const row = e.target.closest?.("tr[data-app]");
-  if (row?.dataset.app) return saveRow(row);
+  if (row) return saveRow(row.dataset.app);
   if (e.target.id === "restore" && e.target.files[0]) {
     if (!sure(e.target.parentElement, "Restoring replaces everything here. Choose the file again to confirm.")) { e.target.value = ""; return; }
     let backup;
@@ -580,14 +700,19 @@ function sure(el, message) {
 
 /* ---------- focus timer ---------- */
 let timer = memory.get("timer", null);
+function showClock() {
+  const clock = $("clock");
+  if (!clock) return;
+  clock.hidden = !timer;
+  if (!timer) return;
+  const left = Math.max(0, Math.round((timer.end - Date.now()) / 1000));
+  $("ct").textContent = `${Math.floor(left / 60)}:${pad(left % 60)}`;
+  $("cl").textContent = left ? timer.name : "Time is up. Take one hint, then 10 more minutes.";
+}
 function tick() {
-  $("clock").hidden = !timer;
-  if (timer) {
-    const left = Math.max(0, Math.round((timer.end - Date.now()) / 1000));
-    $("clock-time").textContent = `${Math.floor(left / 60)}:${pad(left % 60)}`;
-    $("clock-name").textContent = left ? timer.name : "Time is up. Mark how it went.";
-    document.title = left ? `${$("clock-time").textContent} Switchback` : "Time is up";
-  } else document.title = "Switchback";
+  showClock();
+  const left = timer && Math.max(0, Math.round((timer.end - Date.now()) / 1000));
+  document.title = `${timer ? (left ? `${Math.floor(left / 60)}:${pad(left % 60)} · ` : "Time is up · ") : ""}${state?.plan && !setup ? planName() : "Switchback"}`;
   const today = todayIso();
   if (today !== now) { const follow = shown === now; now = today; if (follow) shown = now; draw(); }
 }
@@ -599,7 +724,11 @@ async function stopTimer() {
   tick();
   if (minutes) await op("minutes", { date, min: minutes });
 }
-$("clock-stop").onclick = stopTimer;
+
+/** A finished step lets the next one open. */
+function moveOn() {
+  if (openStep && path(shown).find((s) => s.id === openStep)?.ok) { openStep = null; draw(); }
+}
 
 /* ---------- clicks and forms ---------- */
 const ACTIONS = {
@@ -618,18 +747,27 @@ const ACTIONS = {
     done?.(true);
   },
   async day(d) { await saveNow(); shown = d.to; openStep = null; if (current() !== "today") location.hash = "today"; else { draw(); scrollTo(0, 0); } },
-  step(d, el) { openStep = el.getAttribute("aria-expanded") === "true" ? "" : d.id; draw(); },
-  async mark(d) { await saveNow(); openStep = d.status ? null : d.id; await op("mark", { id: d.id, status: d.status, date: now }); },
-  redo: (d) => (d.status ? op("redo", { id: d.id, status: d.status, date: shown }) : null),
+  step(d, el) { openStep = el.getAttribute("aria-expanded") === "true" ? "none" : d.id; draw(); },
+  "go-step"(d) { openStep = d.id; draw(); $(`p-${d.id}`)?.scrollIntoView({ block: "start" }); },
+  async mark(d) { await saveNow(); if (await op("mark", { id: d.id, status: d.status, date: now })) moveOn(); },
+  async redo(d) { if (await op("redo", { id: d.id, status: d.status, date: shown })) moveOn(); },
+  ask: (d) => openChat(d.about !== undefined ? `Explain this article idea at my level: "${d.text}". ${d.about}` : `I don't understand "${d.text}". Explain it from the basics.`),
+  reading: (d) => op("reading", { step: Number(d.step) }),
+  older() { allNews = !allNews; draw(); },
+  "stop-timer": stopTimer,
   busy: () => { openStep = null; return op("busy", { date: shown, busy: !logOf(shown).busy }); },
   shift: () => op("shift"),
-  timer(d) { timer = { start: Date.now(), end: Date.now() + d.min * 60_000, name: d.name, date: now }; memory.set("timer", timer); tick(); },
+  timer(d) { timer = { start: Date.now(), end: Date.now() + 30 * 60_000, name: d.name, date: now }; memory.set("timer", timer); tick(); },
   "remove-task": (d, el) => sure(el, "Press Remove again to delete this task.") && op("removeTask", { id: d.id }),
-  async "close-day"() { await saveNow(); openStep = "end"; await op("close", { date: shown }); },
+  async done() {
+    await saveNow();
+    openStep = "end";
+    const date = shown;
+    if ((await op("close", { date })) && meta.provider) await startAi("review", { date });
+  },
   filter(d) { filter = d.status; draw(); },
   csv: downloadCsv,
   more(d) { const key = `app.${d.id}`; opened.has(key) ? opened.delete(key) : opened.add(key); draw(); },
-  "add-app": (d, el) => saveRow(el.closest("tr")),
   "remove-app": (d, el) => sure(el, "Press Remove again to delete this row.") && op("removeApp", { id: d.id }),
   provider(d) { drafts.set("provider", d.id); drafts.delete("key"); models = []; draw(); },
   "forget-key": (d) => run(() => api("/api/forget-key", { provider: d.id })),
@@ -645,7 +783,6 @@ const ACTIONS = {
     const ok = d.how === "starter" ? await op("starter") : d.how === "paste" ? await openPaste("roadmap", {}) : await startAi("roadmap", {});
     if (ok) endSetup();
   },
-  "close-coach": () => $("coach").close(),
   "clear-chat": () => op("clearChat"),
 };
 
@@ -676,11 +813,18 @@ const FORMS = {
   },
   async "add-task"() {
     const title = $("new-task").value.trim();
-    if (title && (await op("addTask", { date: shown, task: { title, kind: "build", min: 30 } }))) { drafts.delete("new-task"); draw(); }
+    if (title && (await op("addTask", { date: shown, task: { title, kind: "build", min: 30 } }))) { openStep = "two"; drafts.delete("new-task"); draw(); }
+  },
+  "add-app": () => saveRow(""),
+  async feeds(form) {
+    const button = form.querySelector("button");
+    button.disabled = true;
+    button.textContent = "Checking the links";
+    if (await run(() => api("/api/feeds", { feeds: $("feeds").value.split("\n").map((x) => x.trim()).filter(Boolean) }))) { drafts.delete("feeds"); draw(); say("Saved. New articles appear on the Read tab."); }
   },
   async connect(form) {
     const provider = drafts.get("provider") || meta.provider || "claude";
-    const button = form.querySelector(".go");
+    const button = form.querySelector(".pri");
     button.disabled = true;
     button.textContent = "Checking the key";
     const result = await run(() => api("/api/settings", { provider, key: $("key").value, model: $("model").value }));
@@ -695,17 +839,20 @@ const FORMS = {
     await refresh(true);
   },
   async chat() {
-    const message = $("coach-text").value.trim();
+    const message = $("ci").value.trim();
     if (!message) return;
     asked = message;
-    $("coach-text").value = "";
-    if (!(await startAi("chat", { message, date: now })) && $("coach-text") && !$("coach-text").value) $("coach-text").value = message;
+    $("ci").value = "";
+    if (!(await startAi("chat", { message, date: shown })) && !$("ci").value) $("ci").value = message;
     asked = "";
-    drawCoach();
+    drawChat();
   },
 };
 document.addEventListener("submit", (e) => { e.preventDefault(); FORMS[e.target.dataset.form]?.(e.target); });
-$("coach-open").onclick = () => { $("coach").showModal(); drawCoach(); $("coach-text").focus(); };
+$("open").onclick = () => openChat();
+$("close").onclick = closeChat;
+addEventListener("keydown", (e) => { if (e.key === "Escape" && chatOpen && !$("paste").open) closeChat(); });
+$("ci").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("cf").requestSubmit(); } });
 addEventListener("hashchange", async () => { await saveNow(); draw(); scrollTo(0, 0); });
 document.addEventListener("visibilitychange", () => { document.hidden ? saveNow() : refresh(); });
 

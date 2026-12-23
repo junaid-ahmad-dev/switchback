@@ -4,6 +4,7 @@ import { InputError, httpsUrl, isId, list, need, newId, number, text } from "./c
 import { cleanTask, shiftPlan } from "./plan.js";
 import { starterPlan } from "./starter.js";
 import { emptyState } from "./store.js";
+import { daySummary } from "./summary.js";
 
 export const STATUSES = { done: "done", self: "solved alone", hint: "with a hint", stuck: "stuck" };
 export const APP_STATUSES = ["Saved", "Applied", "Messaged", "Referral", "Assessment", "Interview", "Offer", "Rejected"];
@@ -56,6 +57,10 @@ export function cleanProfile(raw, now) {
     known: text(raw.known, 1000),
     weak: text(raw.weak, 1000),
     work: text(raw.work, 2000),
+    stage: ["zero", "some", "strong"].includes(raw.stage) ? raw.stage : "zero",
+    code: text(raw.code, 40) || "C++",
+    jobs: raw.jobs === undefined ? raw.kind !== "other" : raw.jobs === true || raw.jobs === "true",
+    reading: number(raw.reading, -2, 2, 0),
     hours: Math.min(14, Math.max(0.5, Number(raw.hours) || 2)),
     style: ["gentle", "steady", "strict"].includes(raw.style) ? raw.style : "steady",
     language: text(raw.language, 40) || "English",
@@ -87,7 +92,7 @@ export const OPS = {
   starter(state, _args, now) {
     if (!state.profile) throw new InputError("Answer the questions first.");
     state.profile.start = now;
-    Object.assign(state, { plan: starterPlan(state.profile), log: {}, lessons: {}, reviews: {} });
+    Object.assign(state, { ...starterPlan(state.profile), log: {}, reviews: {} });
   },
 
   mark(state, { id, status, date }, now) {
@@ -114,7 +119,13 @@ export const OPS = {
     const log = logFor(state, day(date));
     log.min = Math.min(1440, (log.min || 0) + number(min, 0, 600, 0));
   },
-  close(state, { date }) { logFor(state, day(date)).closed = true; },
+  close(state, { date }) { Object.assign(logFor(state, day(date)), { closed: true, summary: daySummary(state, date) }); },
+
+  /** "Too easy" and "Too hard" on the Read tab. */
+  reading(state, { step }) {
+    if (!state.profile) throw new InputError("Answer the questions first.");
+    state.profile.reading = number((state.profile.reading || 0) + Math.sign(Number(step) || 0), -2, 2, 0);
+  },
 
   addTask(state, { date, task }) {
     if (!state.plan) throw new InputError("Make a roadmap first.");
@@ -179,7 +190,7 @@ function cleanBackup(raw, now) {
     };
   }
   for (const [date, l] of entries(raw.log, isDate)) {
-    state.log[date] = { t: marks(l.t), r: marks(l.r), note: text(l.note, 3000), min: number(l.min, 0, 1440, 0), busy: Boolean(l.busy), ...(l.closed ? { closed: true } : {}), ...(l.review ? { review: text(l.review, 6000) } : {}) };
+    state.log[date] = { t: marks(l.t), r: marks(l.r), note: text(l.note, 3000), min: number(l.min, 0, 1440, 0), busy: Boolean(l.busy), ...(l.closed ? { closed: true } : {}), ...(l.summary ? { summary: text(l.summary, 3000) } : {}), ...(l.review ? { review: text(l.review, 6000) } : {}) };
   }
   for (const [id, l] of entries(raw.lessons, isId)) {
     state.lessons[id] = { title: text(l.title, 200), read: text(l.read, 20000), points: list(l.points, 12).map((x) => text(x, 400)), mine: text(l.mine, 8000), feedback: text(l.feedback, 6000),

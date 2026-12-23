@@ -71,7 +71,7 @@ export function handle(store, message) {
     return ok({
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: "switchback", version: "0.1.0" },
+      serverInfo: { name: "switchback", version: "0.2.0" },
       instructions: "Switchback is the person's study roadmap. Start with get_plan. To make anything, call get_brief, do the work it describes, then save_result.",
     });
   }

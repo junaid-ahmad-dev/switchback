@@ -7,10 +7,12 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { calendarFile } from "../src/calendar.js";
 import { addDays, isDate, studyDates, today, weekday } from "../src/dates.js";
+import { FEEDS, openNews, parseFeed, readingLevel } from "../src/news.js";
 import { parseReply } from "../src/jobs.js";
 import { handle } from "../src/mcp.js";
 import { applyOp } from "../src/ops.js";
 import { placePhases, shiftPlan } from "../src/plan.js";
+import { contestTime } from "../src/starter.js";
 import { lanAddress, startApp } from "../src/server.js";
 import { openStore } from "../src/store.js";
 
@@ -56,10 +58,79 @@ test("the ready-made roadmap respects days off, the deadline and known topics", 
   assert.ok(dates.length > 40);
   assert.ok(dates.every((d) => weekday(d) !== 0 && d >= NOW && d <= PROFILE.deadline));
   assert.ok(Object.values(plan.days).every((d) => d.focus !== "Arrays"));
-  assert.ok(Object.values(plan.days).some((d) => d.focus === "Dynamic programming"));
+  assert.ok(Object.values(plan.days).some((d) => d.focus === "DP"));
   const own = withPlan({ kind: "other", topics: "Probability, Regression", known: "" }).state();
   assert.ok(Object.values(own.plan.days).some((d) => d.focus === "Regression"));
   assert.throws(() => withPlan({ kind: "other", topics: "" }), /topics/);
+});
+
+test("the ready-made roadmap is full, and changes with the answers", () => {
+  const full = withPlan({ known: "", daysOff: [], hours: 3 }).state();
+  const days = Object.entries(full.plan.days);
+  const kinds = (d) => d.tasks.map((t) => t.kind);
+  for (const [date, d] of days.slice(1)) assert.equal(kinds(d).includes("contest"), Boolean(contestTime(date)), date);
+  assert.ok(days.filter(([, d]) => !kinds(d).includes("contest")).every(([, d]) => kinds(d).includes("practice")));
+  const lessons = days.flatMap(([, d]) => d.tasks.filter((t) => t.kind === "work"));
+  assert.ok(lessons.length >= 10 && lessons.every((t) => full.lessons[t.id].questions.length === 3 && full.lessons[t.id].read));
+  assert.ok(days.at(-3)[1].tasks.some((t) => t.kind === "apply"));
+  assert.ok(!Object.values(withPlan({ jobs: false }).state().plan.days).some((d) => kinds(d).includes("apply")));
+  const tasks = (p) => Object.values(withPlan(p).state().plan.days).reduce((n, d) => n + d.tasks.length, 0);
+  assert.ok(tasks({ hours: 0.5 }) < tasks({ hours: 3 }));
+  const videos = (p) => Object.values(withPlan({ known: "", ...p }).state().plan.days).flatMap((d) => d.tasks).filter((t) => /C\+\+/.test(t.title)).length;
+  assert.ok(videos({ code: "C++" }) > 0);
+  assert.equal(videos({ code: "Python" }), 0);
+  for (const kind of ["coding", "web", "other"]) for (const n of [1, 2, 8, 30, 400]) for (const hours of [0.5, 2, 6]) {
+    const { plan, profile } = withPlan({ kind, topics: "A, B, C", hours, deadline: addDays(NOW, n), known: "" }).state();
+    assert.equal(Object.keys(plan.days).length, studyDates(NOW, 999, profile.daysOff, profile.deadline).length);
+    assert.ok(Object.values(plan.days).every((d) => d.tasks.length && d.focus));
+    assert.ok(plan.phases.every((p) => p.from <= p.to) && plan.milestones.every((m) => isDate(m.date)));
+  }
+});
+
+test("closing a day without an AI gives a plain report", () => {
+  const store = withPlan();
+  const first = Object.values(store.state().plan.days)[0].tasks.filter((t) => t.kind === "practice")[0];
+  applyOp(store, "mark", { id: first.id, status: "stuck", date: NOW }, NOW);
+  applyOp(store, "close", { date: NOW }, NOW);
+  const { summary } = store.state().log[NOW];
+  assert.ok(summary.includes(`Needed help: ${first.title}`));
+  assert.match(summary, /Start with/);
+});
+
+test("the news fits the reader's level and topics", async () => {
+  const rss = (site) => `<rss><channel><item><title>Old ${site}</title><link>https://a.dev/${site}/1</link></item><item><title><![CDATA[Arrays &amp; more]]></title><link>https://a.dev/${site}/2</link><description>&lt;p&gt;Hi &lt;b&gt;there&lt;/b&gt;&lt;/p&gt;&lt;script&gt;</description></item><item><title>Bad</title><link>javascript:alert(1)</link></item></channel></rss>`;
+  assert.deepEqual(parseFeed(rss("x")).map((i) => [i.t, i.u, i.why]), [["Old x", "https://a.dev/x/1", ""], ["Arrays & more", "https://a.dev/x/2", "Hi there"]]);
+  assert.equal(parseFeed('<feed><entry><title>Atom</title><link href="https://a.dev/z"/></entry></feed>')[0].u, "https://a.dev/z");
+
+  const asked = [];
+  const get = async (url) => {
+    asked.push(url);
+    if (url.includes("package.json")) return new Response('{"version":"9.0.0"}');
+    if (url.includes("algolia")) return new Response('{"hits":[]}');
+    if (url.includes("dev.to")) return new Response("not json");
+    return new Response(rss(new URL(url).hostname));
+  };
+  const store = withPlan({ known: "" });
+  assert.equal(readingLevel(store.state()), 0);
+  const news = openNews(store.dir, "0.2.0", get);
+  const beginner = await news(NOW, { kind: "coding", level: 0, words: ["array"], own: [] });
+  assert.equal(beginner.days[NOW][0].t, "Arrays & more");
+  assert.ok(!asked.some((u) => u.includes("cloudflare")));
+  assert.equal(beginner.update, "9.0.0");
+  assert.deepEqual(beginner.classics, []);
+  const count = asked.length;
+  await news(NOW, { kind: "coding", level: 0, words: ["array"], own: [] });
+  assert.equal(asked.length, count, "the same day is not downloaded twice");
+  await news(NOW, { kind: "coding", level: 2, words: [], own: [] });
+  assert.ok(asked.some((u) => u.includes("cloudflare")));
+  assert.ok(!asked.slice(count).some((u) => u.includes("freecodecamp")));
+
+  applyOp(store, "reading", { step: 1 }, NOW);
+  applyOp(store, "reading", { step: 1 }, NOW);
+  assert.equal(readingLevel(store.state()), 2);
+  for (const kind of ["coding", "web", "other"]) for (const level of [0, 1, 2]) assert.ok(FEEDS.filter((f) => f.for.includes(kind) && f.take[level]).length >= 2);
+  const offline = await openNews(newStore().dir, "0.2.0", async () => { throw new Error("offline"); })(NOW, { kind: "coding", level: 1, words: [], own: [] });
+  assert.ok(offline.failed && offline.classics.length);
 });
 
 test("problems that needed help come back after 2, 7 and 21 days", () => {

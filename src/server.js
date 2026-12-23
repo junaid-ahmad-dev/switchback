@@ -6,13 +6,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROVIDERS, activeProvider, ask, keyFor, listModels } from "./ai.js";
 import { calendarFile } from "./calendar.js";
-import { InputError, text } from "./clean.js";
+import { InputError, httpsUrl, list, text } from "./clean.js";
 import { isDate, today } from "./dates.js";
 import { getJob } from "./jobs.js";
 import { APP_STATUSES, applyOp } from "./ops.js";
+import { openNews, readFeed, readingLevel, studyWords } from "./news.js";
 import { openStore } from "./store.js";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 const STATIC = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
@@ -22,7 +24,7 @@ const STATIC = {
   "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
 };
 const HEADERS = {
-  "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "cache-control": "no-store",
@@ -63,6 +65,7 @@ async function readJson(req) {
 
 export async function startApp({ port = 4321, store = openStore(), lanHost = lanAddress() } = {}) {
   const jobs = new Map();
+  const news = openNews(store.dir, VERSION);
   let lan = null;
   let code = "";
   let wrong = 0;
@@ -86,6 +89,8 @@ export async function startApp({ port = 4321, store = openStore(), lanHost = lan
           phone: phoneInfo(),
           command: [process.execPath, path.join(ROOT, "bin", "switchback.js"), "mcp"],
           dataDir: store.dir,
+          version: VERSION,
+          feeds: settings.feeds || [],
         } : {}),
       },
     };
@@ -135,6 +140,17 @@ export async function startApp({ port = 4321, store = openStore(), lanHost = lan
     "/api/forget-key"({ provider }) {
       if (!Object.hasOwn(PROVIDERS, provider)) throw new InputError("Unknown account type.");
       store.updateSettings((s) => { delete s.keys[provider]; if (s.provider === provider) s.provider = ""; });
+      return {};
+    },
+    async "/api/feeds"({ feeds }) {
+      const clean = [...new Set(list(feeds, 8).map(httpsUrl))];
+      if (clean.includes("")) throw new InputError("Start the link with https://");
+      const known = store.settings().feeds || [];
+      for (const url of clean.filter((u) => !known.includes(u))) {
+        const items = await readFeed({ url }).catch(() => []);
+        if (!items.length) throw new InputError("No articles were found at that link. Look for the site's RSS link.");
+      }
+      store.updateSettings((s) => { s.feeds = clean; });
       return {};
     },
     async "/api/phone"({ on }) {
@@ -199,6 +215,12 @@ export async function startApp({ port = 4321, store = openStore(), lanHost = lan
         if (pathname === "/api/job") {
           const job = jobs.get(searchParams.get("id"));
           return send(200, job ? { status: job.status, error: job.error } : { status: "failed", error: "Switchback was restarted before the answer arrived. Try again." });
+        }
+        if (pathname === "/api/news") {
+          const asked = searchParams.get("day");
+          const day = isDate(asked) ? asked : today();
+          const state = store.state();
+          return send(200, await news(day, { kind: state.profile?.kind || "coding", level: readingLevel(state), words: studyWords(state, day), own: store.settings().feeds || [] }));
         }
         if (pathname === "/api/backup") return send(200, JSON.stringify(store.state(), null, 1), "application/json", { "content-disposition": `attachment; filename="switchback-${today()}.json"` });
         if (pathname === "/api/calendar") {

@@ -1,7 +1,7 @@
 import { addDays, daysBetween, isDate, studyDates } from "./dates.js";
 import { InputError, httpsUrl, list, newId, number, text } from "./clean.js";
 
-export const KINDS = ["learn", "practice", "build", "review", "test", "apply"];
+export const KINDS = ["learn", "practice", "work", "build", "dev", "cs", "design", "maths", "story", "mock", "contest", "test", "review", "apply"];
 
 export function cleanTask(raw) {
   const title = text(raw?.title, 200);
@@ -18,6 +18,15 @@ export function cleanTask(raw) {
   };
 }
 
+export const cleanLesson = (raw, title) => ({
+  title: text(raw.title, 200) || title,
+  read: text(raw.read, 20000),
+  points: list(raw.points, 8).map((x) => text(x, 400)).filter(Boolean),
+  questions: list(raw.questions, 6).map((q) => ({ q: text(q?.q, 600), a: text(q?.a, 1500), mine: "" })).filter((q) => q.q),
+  mine: "",
+  feedback: "",
+});
+
 const cleanDay = (raw) => ({
   focus: text(raw?.focus, 80) || "Study day",
   key: text(raw?.key, 300),
@@ -27,7 +36,7 @@ const cleanDay = (raw) => ({
 /** Puts days that have an order but no dates onto the next free study dates. */
 export function placeDays(rawDays, dates) {
   const days = {};
-  const ready = list(rawDays, 200).map(cleanDay).filter((day) => day.tasks.length);
+  const ready = list(rawDays, 800).map(cleanDay).filter((day) => day.tasks.length);
   ready.slice(0, dates.length).forEach((day, i) => { days[dates[i]] = day; });
   return days;
 }
